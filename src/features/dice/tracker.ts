@@ -59,7 +59,7 @@ export class DiceTracker {
   }
 
   private getCandidates(): Element[] {
-    const selector = "[data-event-id], [data-id], [role=\"listitem\"], li, p";
+    const selector = "[data-index], [data-event-id], [data-id], [role=\"listitem\"], li, p";
     const elements = Array.from(this.root.querySelectorAll<Element>(selector));
     if (elements.length > 0) {
       return elements;

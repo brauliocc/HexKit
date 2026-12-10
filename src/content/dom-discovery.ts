@@ -13,6 +13,15 @@ const HISTORY_SELECTORS = [
 const ROLL_HINT = /\b(?:rolled|rolls|roll)\b/i;
 
 export function findDiceHistoryRoot(documentRoot: ParentNode = document): HTMLElement | null {
+  const chatToggle = documentRoot.querySelector<HTMLElement>('[data-testid="chat-minimize-toggle"]');
+  let feedRoot = chatToggle?.parentElement?.parentElement ?? null;
+  while (feedRoot && !feedRoot.querySelector("[data-index]")) {
+    feedRoot = feedRoot.parentElement;
+  }
+  if (feedRoot) {
+    return feedRoot;
+  }
+
   const candidates = Array.from(documentRoot.querySelectorAll<HTMLElement>(HISTORY_SELECTORS.join(",")))
     .filter((candidate) => candidate.id !== "hexkit-overlay-host")
     .sort((left, right) => scoreHistoryRoot(right) - scoreHistoryRoot(left));
@@ -60,6 +69,9 @@ function scoreHistoryRoot(candidate: HTMLElement): number {
   }
   if (candidate.matches('[data-testid*="chat" i], [aria-label*="chat" i], [class*="chat" i]')) {
     score += 2;
+  }
+  if (candidate.querySelector("[data-index]")) {
+    score += 4;
   }
   if (candidate.children.length > 1) {
     score += 1;

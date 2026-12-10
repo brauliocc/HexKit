@@ -32,9 +32,25 @@ export function parseRollText(text: string, source: RollSource = "unknown"): Par
 }
 
 export function parseRollElement(element: Element, source: RollSource = "event-history"): ParsedRoll | null {
-  const eventId = element.getAttribute("data-event-id") ?? element.getAttribute("data-id");
-  const parsed = parseRollText(element.textContent ?? "", source);
-  return parsed ? { ...parsed, fingerprint: eventId ? `event:${eventId}` : parsed.fingerprint } : null;
+  const eventId = element.getAttribute("data-event-id") ?? element.getAttribute("data-id") ?? element.getAttribute("data-index");
+  const imageDice = Array.from(element.querySelectorAll<HTMLImageElement>('img[alt^="dice_"]'))
+    .map((image) => Number(image.alt.replace(/^dice_/i, "")))
+    .filter((value) => Number.isInteger(value) && value >= 1 && value <= 6);
+  const parsed = imageDice.length === 2
+    ? parseRollWithDiceImages(element.textContent ?? "", [imageDice[0], imageDice[1]], source)
+    : parseRollText(element.textContent ?? "", source);
+
+  return parsed ? { ...parsed, fingerprint: eventId ? `event:${eventId}:${parsed.fingerprint}` : parsed.fingerprint } : null;
+}
+
+export function parseRollWithDiceImages(
+  text: string,
+  dice: [number, number],
+  source: RollSource = "chat",
+): ParsedRoll | null {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  const playerMatch = normalized.match(/^(.+?)\s+rolled\b/i);
+  return playerMatch ? makeParsedRoll(playerMatch[1], dice[0] + dice[1], dice, source, "high", normalized) : null;
 }
 
 export function toRollEvent(parsed: ParsedRoll, id: string, observedAt = Date.now()): RollEvent {

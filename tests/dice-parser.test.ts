@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseRollText } from "../src/features/dice/parser";
+import { parseRollText, parseRollWithDiceImages } from "../src/features/dice/parser";
 
 describe("dice event parser", () => {
   it("parses a named total roll", () => {
@@ -15,6 +15,15 @@ describe("dice event parser", () => {
       playerName: "Bob",
       total: 8,
       dice: [3, 5],
+    });
+  });
+
+  it("parses dice image values from Colonist feed text", () => {
+    expect(parseRollWithDiceImages("Andrew231 rolled", [2, 4])).toMatchObject({
+      playerName: "Andrew231",
+      total: 6,
+      dice: [2, 4],
+      source: "chat",
     });
   });
 
