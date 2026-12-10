@@ -308,7 +308,7 @@ export class IntegratedChatPanel {
   private readonly status: HTMLParagraphElement;
   private latestStats: DiceStats | null = null;
   private diceViewMode: DiceViewMode = "table";
-  private expanded = false;
+  private expanded = true;
   private chatContainer: HTMLElement | null = null;
   private virtualScroller: HTMLElement | null = null;
 
@@ -340,6 +340,7 @@ export class IntegratedChatPanel {
 
     this.findChatContainer();
     this.update(settings);
+    this.initializePanelState();
   }
 
   private findChatContainer(): boolean {
@@ -454,7 +455,6 @@ export class IntegratedChatPanel {
     this.settings = settings;
     const nowEnabled = settings.integratedChatPanel;
     this.host.classList.toggle("integrated", true);
-    this.host.classList.toggle("hidden", !nowEnabled);
     this.host.style.display = nowEnabled ? "block" : "none";
 
     // If panel is now enabled but wasn't before, try to find chat container and remount
@@ -548,7 +548,17 @@ export class IntegratedChatPanel {
 
   private toggleExpanded(): void {
     this.expanded = !this.expanded;
-    this.panel.hidden = !this.expanded;
+    this.panel.style.display = this.expanded ? "flex" : "none";
+    this.toggleButton.setAttribute("aria-expanded", String(this.expanded));
+    const chevron = this.toggleButton.querySelector(".integrated-chevron");
+    if (chevron) {
+      chevron.textContent = this.expanded ? "▲" : "▼";
+    }
+  }
+
+  // Initialize panel state after DOM is ready
+  private initializePanelState(): void {
+    this.panel.style.display = this.expanded ? "flex" : "none";
     this.toggleButton.setAttribute("aria-expanded", String(this.expanded));
     const chevron = this.toggleButton.querySelector(".integrated-chevron");
     if (chevron) {
@@ -560,13 +570,13 @@ export class IntegratedChatPanel {
     const iconUrl = chrome.runtime.getURL('icons/icon-32.png');
     return `
       <style>${INTEGRATED_STYLES}</style>
-      <div class="integrated-root" hidden>
-        <button class="integrated-toggle" type="button" aria-expanded="false" aria-label="Toggle HexKit panel">
+      <div class="integrated-root">
+        <button class="integrated-toggle" type="button" aria-expanded="true" aria-label="Toggle HexKit panel">
           <img src="${iconUrl}" alt="" width="20" height="20" style="display:block;margin-right:8px;" />
           <span>HexKit</span>
-          <span class="integrated-chevron">▼</span>
+          <span class="integrated-chevron">▲</span>
         </button>
-        <section class="integrated-panel" hidden aria-label="HexKit integrated panel">
+        <section class="integrated-panel" aria-label="HexKit integrated panel">
           <header class="integrated-header">
             <span class="integrated-title">HexKit</span>
           </header>
@@ -1091,21 +1101,24 @@ const STYLES = `
 
   .toggle-button {
     align-items: center;
-    background: var(--hexkit-accent);
+    background: transparent;
     border: 0;
-    border-radius: 999px;
+    border-radius: 10px;
     box-shadow: var(--hexkit-shadow);
-    color: #fff;
     display: flex;
-    font-size: 12px;
-    font-weight: 800;
     height: 38px;
     justify-content: center;
-    letter-spacing: .08em;
     width: 38px;
+    padding: 4px;
   }
 
-  :host([data-theme="dark"]) .toggle-button { color: #151a2a; }
+  .toggle-button img {
+    width: 100%;
+    height: 100%;
+    border-radius: 8px;
+    object-fit: cover;
+  }
+
   .toggle-button:hover, .toggle-button:focus-visible { filter: brightness(1.08); outline: 3px solid var(--hexkit-accent-soft); }
 
   .panel {
