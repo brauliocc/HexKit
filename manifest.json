@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "HexKit for Colonist",
+  "version": "0.1.0",
+  "description": "Theme-matching quality-of-life tools for Colonist.io.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://colonist.io/*",
+    "https://www.colonist.io/*"
+  ],
+  "action": {
+    "default_title": "HexKit for Colonist"
+  },
+  "options_ui": {
+    "page": "src/options/index.html",
+    "open_in_tab": true
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://colonist.io/*",
+        "https://www.colonist.io/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

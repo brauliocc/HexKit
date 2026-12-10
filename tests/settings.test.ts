@@ -1,0 +1,40 @@
+import { describe, expect, it } from "vitest";
+import { DEFAULT_SETTINGS, sanitizeSettings } from "../src/shared/settings";
+
+describe("settings", () => {
+  it("provides safe defaults", () => {
+    expect(DEFAULT_SETTINGS).toEqual({
+      panelEnabled: true,
+      diceTrackingEnabled: true,
+      endGameLuckEnabled: true,
+      fullscreenEnabled: true,
+      autoRejectTrades: false,
+      compactMode: false,
+    });
+  });
+
+  it("ignores malformed values and unknown keys", () => {
+    expect(sanitizeSettings({ panelEnabled: false, autoRejectTrades: "yes", unused: true })).toEqual({
+      ...DEFAULT_SETTINGS,
+      panelEnabled: false,
+    });
+  });
+
+  it("accepts a complete valid settings object", () => {
+    expect(sanitizeSettings({
+      panelEnabled: false,
+      diceTrackingEnabled: false,
+      endGameLuckEnabled: false,
+      fullscreenEnabled: false,
+      autoRejectTrades: true,
+      compactMode: true,
+    })).toEqual({
+      panelEnabled: false,
+      diceTrackingEnabled: false,
+      endGameLuckEnabled: false,
+      fullscreenEnabled: false,
+      autoRejectTrades: true,
+      compactMode: true,
+    });
+  });
+});
