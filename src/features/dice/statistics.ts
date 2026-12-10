@@ -1,0 +1,86 @@
+import type { DiceStats, DiceStatus, PlayerLuck, RollEvent, SumStat } from "./types";
+
+export const DICE_SUMS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+export const DICE_WAYS = [1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1] as const;
+export const EXPECTED_ROLL = 7;
+export const ROLL_VARIANCE = 35 / 6;
+export const STATUS_Z_THRESHOLD = 1;
+
+export function calculateDiceStats(events: readonly RollEvent[], minimumPlayerRolls = 3): DiceStats {
+  const sums = calculateSumStats(events);
+  const players = calculatePlayerLuck(events, minimumPlayerRolls);
+
+  return {
+    rollCount: events.length,
+    sums,
+    players,
+  };
+}
+
+export function calculateSumStats(events: readonly RollEvent[]): SumStat[] {
+  const rollCount = events.length;
+  const counts = new Map<number, number>();
+
+  for (const event of events) {
+    counts.set(event.total, (counts.get(event.total) ?? 0) + 1);
+  }
+
+  return DICE_SUMS.map((total, index) => {
+    const observed = counts.get(total) ?? 0;
+    const expected = rollCount * (DICE_WAYS[index] / 36);
+    const variance = rollCount * (DICE_WAYS[index] / 36) * (1 - DICE_WAYS[index] / 36);
+    const deviation = observed - expected;
+    const zScore = variance > 0 ? deviation / Math.sqrt(variance) : 0;
+
+    return {
+      total,
+      observed,
+      expected,
+      deviation,
+      zScore,
+      status: classifyStatus(zScore),
+    };
+  });
+}
+
+export function calculatePlayerLuck(events: readonly RollEvent[], minimumRolls = 3): PlayerLuck[] {
+  const byPlayer = new Map<string, { name: string; total: number; rolls: number }>();
+
+  for (const event of events) {
+    if (!event.playerName) {
+      continue;
+    }
+
+    const key = event.playerName.trim().toLocaleLowerCase();
+    const current = byPlayer.get(key) ?? { name: event.playerName.trim(), total: 0, rolls: 0 };
+    current.total += event.total;
+    current.rolls += 1;
+    byPlayer.set(key, current);
+  }
+
+  return [...byPlayer.values()]
+    .sort((left, right) => left.name.localeCompare(right.name))
+    .map(({ name, total, rolls }) => {
+      const expectedTotal = EXPECTED_ROLL * rolls;
+      const zScore = rolls > 0 ? (total - expectedTotal) / Math.sqrt(rolls * ROLL_VARIANCE) : null;
+
+      return {
+        playerName: name,
+        rolls,
+        total,
+        expectedTotal,
+        zScore,
+        status: rolls < minimumRolls || zScore === null ? "insufficient" : classifyStatus(zScore),
+      };
+    });
+}
+
+export function classifyStatus(zScore: number): DiceStatus {
+  if (zScore >= STATUS_Z_THRESHOLD) {
+    return "above";
+  }
+  if (zScore <= -STATUS_Z_THRESHOLD) {
+    return "below";
+  }
+  return "average";
+}

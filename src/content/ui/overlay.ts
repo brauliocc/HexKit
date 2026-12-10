@@ -1,3 +1,4 @@
+import type { DiceStats, DiceStatus } from "../../features/dice/types";
 import type { Settings } from "../../shared/settings";
 
 export type SettingsPatchHandler = (patch: Partial<Settings>) => void | Promise<void>;
@@ -17,6 +18,8 @@ export class HexKitOverlay {
   private readonly panel: HTMLDivElement;
   private readonly settingsPanel: HTMLDivElement;
   private readonly status: HTMLParagraphElement;
+  private readonly diceCount: HTMLElement;
+  private readonly diceTable: HTMLTableSectionElement;
   private readonly toggleButton: HTMLButtonElement;
   private readonly settingsButton: HTMLButtonElement;
   private readonly closeSettingsButton: HTMLButtonElement;
@@ -38,6 +41,8 @@ export class HexKitOverlay {
     this.panel = this.shadow.querySelector<HTMLDivElement>(".panel")!;
     this.settingsPanel = this.shadow.querySelector<HTMLDivElement>(".settings-panel")!;
     this.status = this.shadow.querySelector<HTMLParagraphElement>(".status")!;
+    this.diceCount = this.shadow.querySelector<HTMLElement>(".dice-count")!;
+    this.diceTable = this.shadow.querySelector<HTMLTableSectionElement>(".dice-table-body")!;
     this.toggleButton = this.shadow.querySelector<HTMLButtonElement>(".toggle-button")!;
     this.settingsButton = this.shadow.querySelector<HTMLButtonElement>(".settings-button")!;
     this.closeSettingsButton = this.shadow.querySelector<HTMLButtonElement>(".close-settings")!;
@@ -82,6 +87,22 @@ export class HexKitOverlay {
 
   setStatus(message: string): void {
     this.status.textContent = message;
+  }
+
+  setDiceStats(stats: DiceStats): void {
+    this.diceCount.textContent = `${stats.rollCount} ${stats.rollCount === 1 ? "roll" : "rolls"}`;
+    this.diceTable.innerHTML = stats.sums.map((stat) => `
+      <tr>
+        <th scope="row">${stat.total}</th>
+        <td>${stat.observed}</td>
+        <td>${formatExpected(stat.expected)}</td>
+        <td><span class="status-dot status-${stat.status}" aria-label="${statusLabel(stat.status)}"></span><span class="sr-only">${statusLabel(stat.status)}</span></td>
+      </tr>
+    `).join("");
+
+    this.status.textContent = stats.rollCount === 0
+      ? "Waiting for a visible dice event."
+      : `${stats.rollCount} roll${stats.rollCount === 1 ? "" : "s"} compared with the 2d6 bell curve.`;
   }
 
   refreshTheme(): void {
@@ -142,11 +163,19 @@ export class HexKitOverlay {
             <strong>Getting ready</strong>
             <p class="status">The in-page toolkit is ready. Dice event discovery comes next.</p>
           </div>
-          <div class="placeholder-card">
-            <span class="placeholder-icon">◌</span>
-            <div>
-              <strong>Dice statistics</strong>
-              <p>Roll counts and bell-curve comparisons will appear here.</p>
+          <div class="dice-card">
+            <div class="dice-card-heading">
+              <div>
+                <span class="summary-label">Dice statistics</span>
+                <strong class="dice-count">0 rolls</strong>
+              </div>
+              <span class="legend"><span class="status-dot status-above"></span> high <span class="status-dot status-average"></span> normal <span class="status-dot status-below"></span> low</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th scope="col">Sum</th><th scope="col">Now</th><th scope="col">Expected</th><th scope="col"><span class="sr-only">Status</span></th></tr></thead>
+                <tbody class="dice-table-body"></tbody>
+              </table>
             </div>
           </div>
           <div class="panel-actions">
@@ -171,6 +200,14 @@ export class HexKitOverlay {
       </div>
     `;
   }
+}
+
+function formatExpected(value: number): string {
+  return value < 0.1 ? value.toFixed(2) : value.toFixed(1);
+}
+
+function statusLabel(status: DiceStatus): string {
+  return status === "above" ? "above normal" : status === "below" ? "below normal" : "average";
 }
 
 function looksDark(color: string): boolean {
@@ -268,10 +305,22 @@ const STYLES = `
   .summary-label { color: var(--hexkit-muted); display: block; font-size: 11px; margin-bottom: 3px; }
   .summary-card strong { display: block; font-size: 14px; }
   .status { color: var(--hexkit-muted); font-size: 12px; line-height: 1.45; margin: 5px 0 0; }
-  .placeholder-card { align-items: flex-start; border: 1px dashed var(--hexkit-border); border-radius: 13px; display: flex; gap: 10px; padding: 12px 14px; }
-  .placeholder-card strong { display: block; font-size: 13px; }
-  .placeholder-card p { color: var(--hexkit-muted); font-size: 12px; line-height: 1.4; margin: 3px 0 0; }
-  .placeholder-icon { color: var(--hexkit-accent); font-size: 20px; line-height: 1; }
+  .dice-card { border: 1px solid var(--hexkit-border); border-radius: 13px; margin: 0 14px 10px; overflow: hidden; }
+  .dice-card-heading { align-items: center; display: flex; justify-content: space-between; padding: 11px 12px 9px; }
+  .dice-count { display: block; font-size: 13px; }
+  .legend { align-items: center; color: var(--hexkit-muted); display: inline-flex; font-size: 9px; gap: 3px; white-space: nowrap; }
+  .legend .status-dot { margin-left: 4px; }
+  .table-wrap { max-height: 230px; overflow: auto; }
+  table { border-collapse: collapse; font-size: 11px; width: 100%; }
+  th, td { border-top: 1px solid var(--hexkit-border); padding: 6px 10px; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  thead th { color: var(--hexkit-muted); font-size: 9px; font-weight: 700; }
+  tbody th { font-weight: 700; }
+  .status-dot { background: var(--hexkit-muted); border-radius: 50%; display: inline-block; height: 7px; vertical-align: middle; width: 7px; }
+  .status-above { background: #42ae72; }
+  .status-below { background: #dc5f68; }
+  .status-average { background: #e0ae48; }
+  .sr-only { clip: rect(0, 0, 0, 0); clip-path: inset(50%); height: 1px; overflow: hidden; position: absolute; white-space: nowrap; width: 1px; }
   .panel-actions { border-top: 1px solid var(--hexkit-border); padding: 10px 14px 14px; }
   .secondary-button { background: transparent; border: 1px solid var(--hexkit-border); border-radius: 8px; color: var(--hexkit-muted); font-size: 11px; padding: 7px 10px; }
   .secondary-button:hover, .secondary-button:focus-visible { background: var(--hexkit-surface); color: var(--hexkit-text); outline: none; }
