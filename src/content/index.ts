@@ -1,5 +1,6 @@
 import { FullscreenController } from "../features/fullscreen/controller";
 import { DiceTracker } from "../features/dice/tracker";
+import { TradeObserver } from "../features/trades/observer";
 import type { DiceStats } from "../features/dice/types";
 import { loadSettings, sanitizeSettings, saveSettings, subscribeToSettings, type Settings } from "../shared/settings";
 import { findDiceHistoryRoot, findGameEndSignal, hasVisibleGameEndText } from "./dom-discovery";
@@ -15,6 +16,7 @@ async function start(): Promise<void> {
   const initialSettings = await loadSettings();
   let settings: Settings = initialSettings;
   let tracker: DiceTracker | null = null;
+  let tradeObserver: TradeObserver | null = null;
   let latestStats: DiceStats | null = null;
   let finalized = false;
   const fullscreen = new FullscreenController();
@@ -59,6 +61,28 @@ async function start(): Promise<void> {
     tracker?.stop();
     tracker = null;
     trackedRoot = null;
+  };
+
+  const stopTradeObserver = (): void => {
+    tradeObserver?.stop();
+    tradeObserver = null;
+  };
+
+  const attachTradeObserver = (): void => {
+    if (!settings.autoRejectTrades || !document.body) {
+      stopTradeObserver();
+      return;
+    }
+    if (tradeObserver) {
+      return;
+    }
+
+    tradeObserver = new TradeObserver(document.body, (message, rejected) => {
+      if (rejected) {
+        overlay.setStatus(`Trade auto-rejected. ${message}`);
+      }
+    });
+    tradeObserver.start();
   };
 
   const attachTracker = (): void => {
@@ -107,11 +131,13 @@ async function start(): Promise<void> {
     discoveryTimer = window.setTimeout(() => {
       discoveryTimer = undefined;
       attachTracker();
+      attachTradeObserver();
       maybeFinalizeGame();
     }, 150);
   };
 
   attachTracker();
+  attachTradeObserver();
   maybeFinalizeGame();
 
   const unsubscribe = subscribeToSettings((changedSettings) => {
@@ -134,6 +160,7 @@ async function start(): Promise<void> {
   window.addEventListener("pagehide", () => {
     unsubscribe();
     stopTracker();
+    stopTradeObserver();
     document.removeEventListener("fullscreenchange", handleFullscreenChange);
     themeObserver.disconnect();
     discoveryObserver.disconnect();
