@@ -369,17 +369,21 @@ export class IntegratedChatPanel {
   private readonly diceExplanation: HTMLParagraphElement;
   private readonly playerLuckContainer: HTMLDivElement;
   private readonly status: HTMLParagraphElement;
+  private readonly chatMessagesContainer: HTMLDivElement;
   private latestStats: DiceStats | null = null;
   private diceViewMode: DiceViewMode = "bell"; // Default to bell curve
   private currentView: "chat" | "dice" = "chat";
   private chatContainer: HTMLElement | null = null;
-  private virtualScroller: HTMLElement | null = null;
   private virtualContainer: HTMLElement | null = null;
-  private originalChatContent: DocumentFragment | null = null;
-  private chatInputArea: HTMLElement | null = null;
+  private virtualScroller: HTMLElement | null = null;
+  private chatBottomContainer: HTMLElement | null = null;
+  private originalVirtualContainerDisplay: string = "";
+  private originalChatBottomDisplay: string = "";
+  private chatSyncObserver: MutationObserver | null = null;
   private minimized: boolean = false;
   private chatMinimizeObserver: MutationObserver | null = null;
   private chatDiscoveryTimer: number | null = null;
+  private isMounted: boolean = false;
 
   constructor(
     private settings: Settings,
@@ -402,6 +406,7 @@ export class IntegratedChatPanel {
     this.diceExplanation = this.host.querySelector<HTMLParagraphElement>(".hk-dice-explanation")!;
     this.playerLuckContainer = this.host.querySelector<HTMLDivElement>(".hk-player-luck")!;
     this.status = this.host.querySelector<HTMLParagraphElement>(".hk-status")!;
+    this.chatMessagesContainer = this.host.querySelector<HTMLDivElement>(".hk-chat-messages")!;
 
     this.chatTab.addEventListener("click", () => this.switchView("chat"));
     this.diceTab.addEventListener("click", () => this.switchView("dice"));
@@ -412,6 +417,11 @@ export class IntegratedChatPanel {
     this.findChatContainer();
     this.update(settings);
     this.switchView("chat"); // Start with chat view
+
+    // Schedule discovery if chat container not found yet
+    if (!this.chatContainer || !this.virtualScroller) {
+      this.scheduleChatDiscovery();
+    }
   }
 
   private findChatContainer(): boolean {
@@ -434,10 +444,10 @@ export class IntegratedChatPanel {
         if (this.virtualScroller) break;
       }
 
-      // Find the chat input area (bottom part with form)
+      // Find the chat bottom container (input form + minimize button)
       for (const selector of COLONIST_CHAT_SELECTORS.chatBottomContainer) {
-        this.chatInputArea = this.chatContainer.querySelector<HTMLElement>(selector);
-        if (this.chatInputArea) break;
+        this.chatBottomContainer = this.chatContainer.querySelector<HTMLElement>(selector);
+        if (this.chatBottomContainer) break;
       }
 
       // Watch for chat minimize/maximize
@@ -446,7 +456,7 @@ export class IntegratedChatPanel {
       console.debug("[HexKit] Found chat container", this.chatContainer);
       console.debug("[HexKit] Virtual container:", this.virtualContainer);
       console.debug("[HexKit] Virtual scroller:", this.virtualScroller);
-      console.debug("[HexKit] Chat input area:", this.chatInputArea);
+      console.debug("[HexKit] Chat bottom container:", this.chatBottomContainer);
       return true;
     }
 
@@ -458,8 +468,8 @@ export class IntegratedChatPanel {
     if (this.chatDiscoveryTimer !== null) return;
     this.chatDiscoveryTimer = window.setTimeout(() => {
       this.chatDiscoveryTimer = null;
-      this.findChatContainer();
-      if (this.virtualScroller && this.virtualContainer) {
+      const found = this.findChatContainer();
+      if (found && this.isMounted) {
         this.mount();
       }
     }, 500);
@@ -473,20 +483,20 @@ export class IntegratedChatPanel {
 
     this.chatMinimizeObserver = new MutationObserver(() => {
       if (!this.chatContainer) return;
-      const isMinimized = this.chatContainer.classList.contains(COLONIST_CHAT_SELECTORS.maximizedClass) === false;
+      const isMinimized = !this.chatContainer.classList.contains(COLONIST_CHAT_SELECTORS.maximizedClass);
 
       if (isMinimized && !this.minimized) {
-        // Chat was minimized - save our host reference and hide it
+        // Chat was minimized - hide our panel but keep it mounted
         this.minimized = true;
-        console.debug("[HexKit] Chat minimized, preserving integrated panel");
+        this.host.style.display = "none";
+        console.debug("[HexKit] Chat minimized, hiding integrated panel");
       } else if (!isMinimized && this.minimized) {
-        // Chat was maximized - ensure our panel is still mounted
+        // Chat was maximized - show our panel again
         this.minimized = false;
-        console.debug("[HexKit] Chat maximized, checking panel mount");
-        if (this.host.isConnected && this.virtualScroller && this.host.parentElement !== this.virtualScroller) {
-          this.virtualScroller.appendChild(this.host);
-          console.debug("[HexKit] Re-mounted panel to virtualScroller after maximize");
+        if (this.settings.integratedChatPanel) {
+          this.host.style.display = "flex";
         }
+        console.debug("[HexKit] Chat maximized, showing integrated panel");
       }
     });
 
@@ -506,64 +516,81 @@ export class IntegratedChatPanel {
     if (this.host.isConnected) return;
     this.ensureChatContainerFound();
 
-    if (this.virtualScroller && this.virtualContainer) {
-      // Force virtual scroller to have height if it's 0
-      const vsStyle = window.getComputedStyle(this.virtualScroller);
-      const vsHeight = parseFloat(vsStyle.height);
-      if (vsHeight === 0) {
-        this.virtualScroller.style.height = "calc(100% - 60px)";
-        console.debug("[HexKit] Forced virtualScroller height");
-      }
+    if (this.chatContainer && this.virtualContainer && this.chatBottomContainer) {
+      // Save original display styles
+      this.originalVirtualContainerDisplay = this.virtualContainer.style.display || "";
+      this.originalChatBottomDisplay = this.chatBottomContainer.style.display || "";
 
-      // Save original chat content
-      this.originalChatContent = document.createDocumentFragment();
-      while (this.virtualScroller.firstChild) {
-        this.originalChatContent.appendChild(this.virtualScroller.firstChild);
-      }
+      // Hide Colonist's original chat UI
+      this.virtualContainer.style.display = "none";
+      this.chatBottomContainer.style.display = "none";
 
-      // Clear virtual scroller and insert our host inside it
-      this.virtualScroller.appendChild(this.host);
-      console.debug("[HexKit] Integrated panel mounted inside virtualScroller");
+      // Mount our panel in the chat container
+      this.chatContainer.appendChild(this.host);
+      this.isMounted = true;
+      console.debug("[HexKit] Integrated panel mounted in chat container");
 
-      // Watch for virtual scroller resize
-      this.watchVirtualScrollerResize();
+      // Start syncing chat messages from virtual scroller to our chat view
+      this.startChatSync();
     } else if (this.chatContainer) {
       // Fallback: append to chat container
       this.chatContainer.appendChild(this.host);
+      this.isMounted = true;
       console.debug("[HexKit] Integrated panel mounted to chat container (fallback)");
+      this.startChatSync();
     } else {
       // Final fallback: body
       document.body.appendChild(this.host);
+      this.isMounted = true;
       console.debug("[HexKit] Integrated panel mounted to body (chat container not found)");
     }
     this.refreshTheme();
   }
 
-  private virtualScrollerResizeObserver: MutationObserver | null = null;
+  private startChatSync(): void {
+    if (this.chatSyncObserver) return;
+    if (!this.virtualScroller) return;
 
-  private watchVirtualScrollerResize(): void {
-    if (this.virtualScrollerResizeObserver) return;
-    this.virtualScrollerResizeObserver = new MutationObserver(() => {
-      if (!this.virtualScroller) return;
-      const vsStyle = window.getComputedStyle(this.virtualScroller);
-      const vsHeight = parseFloat(vsStyle.height);
-      if (vsHeight > 0) {
-        console.debug("[HexKit] Virtual scroller now has height:", vsHeight);
-        this.virtualScrollerResizeObserver?.disconnect();
-        this.virtualScrollerResizeObserver = null;
-        this.host.style.display = this.settings.integratedChatPanel ? "block" : "none";
+    this.chatSyncObserver = new MutationObserver(() => {
+      if (this.currentView === "chat" && this.virtualScroller) {
+        this.syncChatMessages();
       }
     });
-    this.virtualScrollerResizeObserver.observe(this.virtualScroller!, {
-      attributes: true,
-      attributeFilter: ["style"]
+
+    this.chatSyncObserver.observe(this.virtualScroller, {
+      childList: true,
+      subtree: true,
+      characterData: true
     });
+
+    // Initial sync
+    this.syncChatMessages();
+  }
+
+  private syncChatMessages(): void {
+    if (!this.virtualScroller || !this.chatMessagesContainer) return;
+
+    // Clone all messages from virtual scroller to our chat messages container
+    this.chatMessagesContainer.innerHTML = "";
+    const messages = this.virtualScroller.querySelectorAll('[data-index]');
+    messages.forEach((msg) => {
+      const clone = msg.cloneNode(true) as HTMLElement;
+      // Remove virtual scroller specific attributes/styles that might interfere
+      clone.style.position = "";
+      clone.style.top = "";
+      clone.style.left = "";
+      clone.style.height = "";
+      this.chatMessagesContainer.appendChild(clone);
+    });
+
+    // Auto-scroll to bottom for new messages
+    this.chatMessagesContainer.scrollTop = this.chatMessagesContainer.scrollHeight;
   }
 
   unmount(): void {
-    if (this.virtualScrollerResizeObserver) {
-      this.virtualScrollerResizeObserver.disconnect();
-      this.virtualScrollerResizeObserver = null;
+    if (this.chatSyncObserver) {
+      this.chatSyncObserver.disconnect();
+      this.chatSyncObserver = null;
     }
     if (this.chatMinimizeObserver) {
       this.chatMinimizeObserver.disconnect();
@@ -573,39 +600,40 @@ export class IntegratedChatPanel {
       window.clearTimeout(this.chatDiscoveryTimer);
       this.chatDiscoveryTimer = null;
     }
-    // Restore original chat content if we saved it
-    if (this.originalChatContent && this.virtualScroller) {
-      this.virtualScroller.innerHTML = "";
-      this.virtualScroller.appendChild(this.originalChatContent);
-      console.debug("[HexKit] Restored original chat content");
+
+    // Restore Colonist's original chat UI
+    if (this.virtualContainer) {
+      this.virtualContainer.style.display = this.originalVirtualContainerDisplay || "";
     }
+    if (this.chatBottomContainer) {
+      this.chatBottomContainer.style.display = this.originalChatBottomDisplay || "";
+    }
+
     if (this.host.isConnected) {
       this.host.remove();
     }
+    this.isMounted = false;
+    console.debug("[HexKit] Integrated panel unmounted, original chat restored");
   }
 
   update(settings: Settings): void {
-    const wasEnabled = this.host.style.display !== "none";
+    const wasEnabled = this.isMounted && this.host.style.display !== "none";
     this.settings = settings;
     const nowEnabled = settings.integratedChatPanel;
-    this.host.style.display = nowEnabled ? "block" : "none";
 
     if (nowEnabled && !wasEnabled) {
-      this.ensureChatContainerFound();
-      if (this.virtualScroller && this.host.parentElement !== this.virtualScroller) {
-        // Save current content if any
-        if (this.virtualScroller.children.length > 0 && !this.originalChatContent) {
-          this.originalChatContent = document.createDocumentFragment();
-          while (this.virtualScroller.firstChild) {
-            this.originalChatContent.appendChild(this.virtualScroller.firstChild);
-          }
-        }
-        this.virtualScroller.appendChild(this.host);
-        console.debug("[HexKit] Integrated panel moved to virtualScroller on enable");
+      // Enable: mount if not already mounted
+      if (!this.isMounted) {
+        this.mount();
+      } else {
+        this.host.style.display = "flex";
       }
     } else if (!nowEnabled && wasEnabled) {
-      // Disable: restore chat
+      // Disable: unmount and restore original chat
       this.unmount();
+    } else if (nowEnabled && this.minimized) {
+      // Enabled but chat is minimized - keep hidden
+      this.host.style.display = "none";
     }
 
     if (this.latestStats) {
@@ -660,45 +688,14 @@ export class IntegratedChatPanel {
     this.diceTab.classList.toggle("active", view === "dice");
     this.chatTab.setAttribute("aria-selected", view === "chat" ? "true" : "false");
     this.diceTab.setAttribute("aria-selected", view === "dice" ? "true" : "false");
-    this.chatView.style.display = view === "chat" ? "block" : "none";
-    this.diceView.style.display = view === "dice" ? "block" : "none";
+    this.chatView.style.display = view === "chat" ? "flex" : "none";
+    this.diceView.style.display = view === "dice" ? "flex" : "none";
 
     if (view === "chat") {
-      // Restore original chat content to the Colonist virtual scroller when switching to chat tab
-      if (this.originalChatContent && this.virtualScroller) {
-        this.virtualScroller.innerHTML = "";
-        this.virtualScroller.appendChild(this.originalChatContent.cloneNode(true));
-        console.debug("[HexKit] Restored original chat to virtualScroller");
-      }
-      // Also restore chat input area if it was moved
-      if (this.chatInputArea && this.virtualContainer && !this.virtualContainer.contains(this.chatInputArea)) {
-        this.virtualContainer.appendChild(this.chatInputArea);
-      }
+      // Sync chat messages when switching to chat view
+      this.syncChatMessages();
     } else if (view === "dice") {
-      // When switching to dice view, move chat content out and mount our panel
-      if (this.virtualScroller && this.virtualContainer) {
-        // Save any new chat messages that appeared while in dice view
-        if (this.virtualScroller.children.length > 0 && this.host !== this.virtualScroller.firstChild) {
-          // Only save if there's new content that's not our panel
-          const hasNewMessages = Array.from(this.virtualScroller.children).some(
-            child => child !== this.host
-          );
-          if (hasNewMessages) {
-            this.originalChatContent = document.createDocumentFragment();
-            while (this.virtualScroller.firstChild) {
-              if (this.virtualScroller.firstChild !== this.host) {
-                this.originalChatContent.appendChild(this.virtualScroller.firstChild);
-              } else {
-                break;
-              }
-            }
-          }
-        }
-        // Ensure our panel is the only thing in virtualScroller
-        this.virtualScroller.innerHTML = "";
-        this.virtualScroller.appendChild(this.host);
-      }
-      // Ensure stats are rendered
+      // Ensure stats are rendered when switching to dice view
       if (this.latestStats) {
         this.renderDiceStats(this.latestStats);
       }
@@ -744,22 +741,23 @@ export class IntegratedChatPanel {
           <button class="hk-dice-tab" role="tab" aria-selected="false" type="button">🎲 Dice</button>
         </div>
 
-        <div class="hk-chat-view" role="tabpanel">
-          <!-- Original chat content is restored to Colonist's virtual scroller when on chat tab -->
-          <p class="empty-cell" style="text-align: center; padding: 20px;">Click to view chat messages</p>
+        <div class="hk-chat-view" role="tabpanel" style="display: flex; flex-direction: column;">
+          <div class="hk-chat-messages" style="flex: 1; overflow: auto; padding: 12px; min-height: 200px;">
+            <p class="empty-cell" style="text-align: center; padding: 20px;">Loading chat messages...</p>
+          </div>
         </div>
 
-        <div class="hk-dice-view" role="tabpanel" style="display: none;">
+        <div class="hk-dice-view" role="tabpanel" style="display: none; flex-direction: column;">
           <header class="hk-dice-header">
             <span>Dice Statistics</span>
             <button class="hk-dice-view-button" type="button" title="Cycle dice view">View: bell curve</button>
           </header>
           <p class="hk-dice-explanation">Now = observed count across all tracked players. Expected = total tracked rolls × the standard 2d6 chance for that sum.</p>
-          <div class="hk-dice-view-inner"></div>
+          <div class="hk-dice-view-inner" style="flex: 1; overflow: auto;"></div>
 
           <div class="hk-player-luck" hidden>
             <div class="hk-section-header">End-Game Luck</div>
-            <div class="hk-player-luck-body"></div>
+            <div class="hk-player-luck-body" style="display: flex; flex-direction: column; gap: 6px; max-height: 200px; overflow: auto;"></div>
           </div>
 
           <div class="hk-actions">
@@ -1040,7 +1038,7 @@ const INTEGRATED_STYLES = `
   .number-status { align-items: flex-end; }
   .number-status .status-dot { margin-bottom: 2px; }
 
-  /* Bell curve (horizontal) styles */
+  /* Bell curve (horizontal) styles - dataviz compliant */
   .bell-curve-container { display: flex; flex-direction: column; gap: 8px; width: 100%; }
   .bell-legend { display: flex; flex-wrap: wrap; gap: 12px; padding: 4px 0; font-size: 10px; color: var(--colonist-muted); }
   .bell-legend-item { display: flex; align-items: center; gap: 4px; }
@@ -1050,15 +1048,19 @@ const INTEGRATED_STYLES = `
   .bell-legend-color.above { background: var(--colonist-green); }
   .bell-legend-color.average { background: var(--colonist-accent); }
   .bell-legend-color.below { background: var(--colonist-red); }
-  .bell-bars { display: flex; flex-direction: column; gap: 4px; }
-  .bell-bar { display: flex; align-items: center; gap: 8px; height: 28px; }
+  .bell-bars { display: flex; flex-direction: column; gap: 6px; } /* 2px surface gap + 4px visual = 6px */
+  .bell-bar { display: flex; align-items: center; gap: 8px; height: 20px; } /* <= 24px thick per spec */
   .bell-label { font-weight: 700; font-size: 11px; color: var(--colonist-text); width: 28px; text-align: right; flex-shrink: 0; }
   .bell-track { flex: 1; height: 100%; background: var(--colonist-surface-strong); border-radius: 4px; position: relative; overflow: hidden; min-width: 0; }
-  .bell-fill-observed { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; opacity: 0.85; }
+  /* Observed fill - grows from baseline (left), 4px rounded data-end */
+  .bell-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; border-top-right-radius: 4px; border-bottom-right-radius: 4px; }
+  .bell-fill-observed { opacity: 0.95; }
   .bell-fill-observed.status-above { background: var(--colonist-green); }
   .bell-fill-observed.status-below { background: var(--colonist-red); }
   .bell-fill-observed.status-average, .bell-fill-observed.status-neutral { background: var(--colonist-accent); }
-  .bell-fill-expected { position: absolute; left: 0; top: 50%; transform: translateY(-50%); height: 60%; border: 1px dashed var(--colonist-text); border-radius: 2px; opacity: 0.7; pointer-events: none; }
+  /* Expected marker - thin line at expected position */
+  .bell-fill-expected { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--colonist-text); opacity: 0.7; pointer-events: none; }
+  .bell-value { font-size: 10px; color: var(--colonist-muted); min-width: 50px; text-align: right; font-variant-numeric: tabular-nums; }
 
   .integrated-title {
     font-weight: 800;
