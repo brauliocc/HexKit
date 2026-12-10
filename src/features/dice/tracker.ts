@@ -38,11 +38,17 @@ export class DiceTracker {
 
   private scan(): void {
     const candidates = this.getCandidates();
+    if (candidates.length > 0) {
+      console.debug("[HexKit] Tracker scanning", candidates.length, "candidates");
+    }
     let added: RollEvent | undefined;
 
     for (const element of candidates) {
       const parsed = parseRollElement(element);
-      if (!parsed || this.seen.has(parsed.fingerprint)) {
+      if (!parsed) {
+        continue;
+      }
+      if (this.seen.has(parsed.fingerprint)) {
         continue;
       }
 

@@ -7,6 +7,7 @@ function copyManifest(): Plugin {
     name: "copy-manifest",
     async closeBundle() {
       await cp(resolve(__dirname, "manifest.json"), resolve(__dirname, "dist/manifest.json"));
+      await cp(resolve(__dirname, "public/icons"), resolve(__dirname, "dist/icons"), { recursive: true });
     },
   };
 }
@@ -19,8 +20,6 @@ export default defineConfig({
     rollupOptions: {
       input: resolve(__dirname, "src/content/index.ts"),
       output: {
-        // Chrome and Edge load manifest content scripts as classic scripts.
-        // Keep this entry self-contained instead of emitting an ES module import.
         inlineDynamicImports: true,
         entryFileNames: "content.js",
         chunkFileNames: "assets/[name]-[hash].js",

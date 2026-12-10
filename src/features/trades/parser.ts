@@ -1,6 +1,16 @@
 import type { ResourceMap, TradeOffer } from "./types";
 
+// Colonist resource enum mapping
+const CARD_ENUM_TO_RESOURCE: Record<string, string> = {
+  "1": "lumber",
+  "2": "brick",
+  "3": "wool",
+  "4": "grain",
+  "5": "ore",
+};
+
 const TRADE_SELECTORS = [
+  "[class*='tradeContainer' i]",
   "[data-trade-id]",
   "[data-offer-id]",
   "[data-testid*='trade' i]",
@@ -12,16 +22,22 @@ export function findTradeElements(root: ParentNode): HTMLElement[] {
 }
 
 export function parseTradeElement(element: HTMLElement): TradeOffer | null {
-  const id = element.dataset.tradeId ?? element.dataset.offerId;
+  // Try data attributes first (legacy)
+  const id = element.dataset.tradeId ?? element.dataset.offerId ?? element.id ?? `trade-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const direction = element.dataset.direction?.toLowerCase();
-  const requested = parseResourceMap(element.dataset.requested ?? element.dataset.requestedResources);
-  const offered = parseResourceMap(element.dataset.offered ?? element.dataset.offeredResources);
-  const inventory = parseResourceMap(element.dataset.inventory ?? element.dataset.playerInventory);
-  const rejectButton = element.querySelector<HTMLButtonElement>(
-    '[data-action="reject"], [data-action="decline"], button[aria-label*="reject" i], button[aria-label*="decline" i]',
-  );
 
-  if (!id || direction !== "incoming" || !requested || !offered || !inventory || !rejectButton) {
+  // Parse from DOM structure
+  const requested = parseRequestedFromDOM(element);
+  const offered = parseOfferedFromDOM(element);
+  const inventory = parseInventoryFromDOM(element.ownerDocument);
+  const rejectButton = findRejectButton(element);
+
+  // Determine if incoming: if we can identify the structure and it has requested resources
+  // In Colonist UI, "receiving" half = what they want FROM you (your outgoing)
+  // "giving" half = what they give TO you (your incoming)
+  const isIncoming = direction === "incoming" || (requested && Object.keys(requested).length > 0);
+
+  if (!isIncoming || !requested || Object.keys(requested).length === 0 || !inventory || !rejectButton) {
     return null;
   }
 
@@ -34,6 +50,88 @@ export function parseTradeElement(element: HTMLElement): TradeOffer | null {
     confidence: "high",
     rejectButton,
   };
+}
+
+function parseRequestedFromDOM(tradeElement: HTMLElement): ResourceMap {
+  // "receiving" half = what they want FROM you (your outgoing/resources needed)
+  const receivingHalf = tradeElement.querySelector<HTMLElement>("[class*='receivingHalf' i]");
+  if (!receivingHalf) return {};
+
+  return parseCardStack(receivingHalf);
+}
+
+function parseOfferedFromDOM(tradeElement: HTMLElement): ResourceMap {
+  // "giving" half = what they give TO you
+  const givingHalf = tradeElement.querySelector<HTMLElement>("[class*='givingHalf' i]");
+  if (!givingHalf) return {};
+
+  return parseCardStack(givingHalf);
+}
+
+function parseCardStack(container: HTMLElement): ResourceMap {
+  const result: ResourceMap = {};
+  const cards = container.querySelectorAll<HTMLElement>("[data-card-enum]");
+
+  for (const card of cards) {
+    const enumValue = card.dataset.cardEnum;
+    const resource = CARD_ENUM_TO_RESOURCE[enumValue];
+    if (!resource) continue;
+
+    // Find count badge
+    const countBadge = card.querySelector<HTMLElement>("[class*='countBadge' i] .count, [class*='count' i]");
+    let quantity = 1;
+    if (countBadge) {
+      const parsed = Number(countBadge.textContent?.trim());
+      if (Number.isFinite(parsed)) quantity = parsed;
+    }
+
+    result[resource] = (result[resource] ?? 0) + quantity;
+  }
+
+  return result;
+}
+
+function parseInventoryFromDOM(doc: Document): ResourceMap | null {
+  // Inventory is in #player-card-inventory
+  const inventoryRoot = doc.querySelector<HTMLElement>("#player-card-inventory");
+  if (!inventoryRoot) return null;
+
+  const result: ResourceMap = {};
+  const cards = inventoryRoot.querySelectorAll<HTMLElement>("[data-card-enum]");
+
+  for (const card of cards) {
+    const enumValue = card.dataset.cardEnum;
+    const resource = CARD_ENUM_TO_RESOURCE[enumValue];
+    if (!resource) continue;
+
+    const countBadge = card.querySelector<HTMLElement>("[class*='countBadge' i] .count, [class*='count' i]");
+    let quantity = 1;
+    if (countBadge) {
+      const parsed = Number(countBadge.textContent?.trim());
+      if (Number.isFinite(parsed)) quantity = parsed;
+    }
+
+    result[resource] = (result[resource] ?? 0) + quantity;
+  }
+
+  return Object.keys(result).length > 0 ? result : null;
+}
+
+function findRejectButton(tradeElement: HTMLElement): HTMLButtonElement | null {
+  // Look for the reject button (X icon) in the trade's right container
+  const rightContainer = tradeElement.querySelector<HTMLElement>("[class*='rightContainer' i]");
+  if (!rightContainer) return null;
+
+  // The reject button has the X icon
+  const rejectBtn = rightContainer.querySelector<HTMLButtonElement>(
+    'button:has(img[src*="icon_x"]), [class*="tradeButton" i]:has(img[src*="icon_x"])',
+  );
+  if (rejectBtn) return rejectBtn;
+
+  // Fallback: any button with aria-label containing reject/decline
+  return rightContainer.querySelector<HTMLButtonElement>(
+    'button[aria-label*="reject" i], button[aria-label*="decline" i]',
+  );
 }
 
 export function parseResourceMap(value: string | undefined): ResourceMap | null {

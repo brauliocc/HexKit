@@ -225,7 +225,9 @@ export class HexKitOverlay {
     return `
       <style>${STYLES}</style>
       <div class="root">
-        <button class="toggle-button" type="button" aria-expanded="false">HK</button>
+        <button class="toggle-button" type="button" aria-expanded="false" aria-label="Open HexKit panel">
+          <img src="${chrome.runtime.getURL('icons/icon-32.png')}" alt="" width="24" height="24" style="display:block;" />
+        </button>
         <section class="panel" hidden aria-label="HexKit panel">
           <header class="panel-header">
             <div>
@@ -340,22 +342,69 @@ export class IntegratedChatPanel {
     this.update(settings);
   }
 
-  private findChatContainer(): void {
-    this.chatContainer = document.querySelector<HTMLElement>('[class*="chatContainer"]');
+  private findChatContainer(): boolean {
+    const chatElements = document.querySelectorAll('*');
+    for (const el of chatElements) {
+      if (el.className && typeof el.className === 'string' && el.className.toLowerCase().includes('chat')) {
+        console.debug("[HexKit] Found potential chat element:", el.className);
+      }
+    }
+
+    const containerSelectors = [
+      '[class*="chatContainer"]',
+      '[class*="ChatContainer"]',
+      '[class*="chat-container"]',
+      '[data-testid*="chat"]',
+    ];
+
+    for (const selector of containerSelectors) {
+      this.chatContainer = document.querySelector<HTMLElement>(selector);
+      if (this.chatContainer) {
+        break;
+      }
+    }
+
     if (this.chatContainer) {
-      this.virtualScroller = this.chatContainer.querySelector<HTMLElement>('[class*="virtualScroller"]');
-      console.debug("[HexKit] Found chat container for integrated panel", this.chatContainer);
+      const scrollerSelectors = [
+        '[class*="virtualScroller"]',
+        '[class*="VirtualScroller"]',
+        '[class*="virtual-scroller"]',
+        '[data-testid*="scroller"]',
+      ];
+
+      for (const selector of scrollerSelectors) {
+        this.virtualScroller = this.chatContainer.querySelector<HTMLElement>(selector);
+        if (this.virtualScroller) {
+          break;
+        }
+      }
+
+      console.debug("[HexKit] Found chat container for integrated panel", this.chatContainer, "virtualScroller:", this.virtualScroller);
+      return true;
+    }
+
+    console.debug("[HexKit] Chat container not found yet");
+    return false;
+  }
+
+  private ensureChatContainerFound(): void {
+    if (!this.chatContainer || !this.virtualScroller) {
+      this.findChatContainer();
     }
   }
 
   mount(): void {
     if (this.host.isConnected) return;
+    // Try to find chat container at mount time (in case it wasn't ready at construction)
+    this.ensureChatContainerFound();
     if (this.chatContainer && this.virtualScroller) {
       // Insert before the virtual scroller so it appears at the top of chat
       this.chatContainer.insertBefore(this.host, this.virtualScroller);
+      console.debug("[HexKit] Integrated panel mounted in chat container");
     } else {
       // Fallback: append to body
       document.body.append(this.host);
+      console.debug("[HexKit] Integrated panel mounted to body (chat container not found)");
     }
     this.refreshTheme();
   }
@@ -367,10 +416,23 @@ export class IntegratedChatPanel {
   }
 
   update(settings: Settings): void {
+    const wasEnabled = this.host.style.display !== "none";
     this.settings = settings;
+    const nowEnabled = settings.integratedChatPanel;
     this.host.classList.toggle("integrated", true);
-    this.host.classList.toggle("hidden", !settings.integratedChatPanel);
-    this.host.style.display = settings.integratedChatPanel ? "block" : "none";
+    this.host.classList.toggle("hidden", !nowEnabled);
+    this.host.style.display = nowEnabled ? "block" : "none";
+
+    // If panel is now enabled but wasn't before, try to find chat container and remount
+    if (nowEnabled && !wasEnabled) {
+      this.ensureChatContainerFound();
+      if (this.chatContainer && this.virtualScroller && this.host.parentElement !== this.chatContainer) {
+        // Move to chat container
+        this.host.remove();
+        this.chatContainer.insertBefore(this.host, this.virtualScroller);
+        console.debug("[HexKit] Integrated panel moved to chat container on enable");
+      }
+    }
 
     if (this.latestStats) {
       this.renderDiceStats(this.latestStats);
@@ -454,14 +516,22 @@ export class IntegratedChatPanel {
     this.expanded = !this.expanded;
     this.panel.hidden = !this.expanded;
     this.toggleButton.setAttribute("aria-expanded", String(this.expanded));
-    this.toggleButton.textContent = this.expanded ? "▲ HexKit ▼" : "▼ HexKit ▲";
+    const chevron = this.toggleButton.querySelector(".integrated-chevron");
+    if (chevron) {
+      chevron.textContent = this.expanded ? "▲" : "▼";
+    }
   }
 
   private template(): string {
+    const iconUrl = chrome.runtime.getURL('icons/icon-32.png');
     return `
       <style>${INTEGRATED_STYLES}</style>
       <div class="integrated-root" hidden>
-        <button class="integrated-toggle" type="button" aria-expanded="false">▼ HexKit ▲</button>
+        <button class="integrated-toggle" type="button" aria-expanded="false" aria-label="Toggle HexKit panel">
+          <img src="${iconUrl}" alt="" width="20" height="20" style="display:block;margin-right:8px;" />
+          <span>HexKit</span>
+          <span class="integrated-chevron">▼</span>
+        </button>
         <section class="integrated-panel" hidden aria-label="HexKit integrated panel">
           <header class="integrated-header">
             <span class="integrated-title">HexKit</span>

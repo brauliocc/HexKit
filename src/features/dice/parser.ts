@@ -36,10 +36,16 @@ export function parseRollElement(element: Element, source: RollSource = "event-h
   const imageDice = Array.from(element.querySelectorAll<HTMLImageElement>('img[alt^="dice_"]'))
     .map((image) => Number(image.alt.replace(/^dice_/i, "")))
     .filter((value) => Number.isInteger(value) && value >= 1 && value <= 6);
+  if (imageDice.length > 0) {
+    console.debug("[HexKit] Found dice images:", imageDice, "in element", element);
+  }
   const parsed = imageDice.length === 2
     ? parseRollWithDiceImages(element.textContent ?? "", [imageDice[0], imageDice[1]], source)
     : parseRollText(element.textContent ?? "", source);
 
+  if (parsed) {
+    console.debug("[HexKit] Parsed roll:", parsed.playerName, parsed.total, parsed.dice, "from", source);
+  }
   return parsed ? { ...parsed, fingerprint: eventId ? `event:${eventId}:${parsed.fingerprint}` : parsed.fingerprint } : null;
 }
 
