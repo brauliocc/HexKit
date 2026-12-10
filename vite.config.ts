@@ -17,12 +17,12 @@ export default defineConfig({
     emptyOutDir: true,
     outDir: "dist",
     rollupOptions: {
-      input: {
-        content: resolve(__dirname, "src/content/index.ts"),
-        options: resolve(__dirname, "src/options/index.html"),
-      },
+      input: resolve(__dirname, "src/content/index.ts"),
       output: {
-        entryFileNames: (chunk) => (chunk.name === "content" ? "content.js" : "assets/[name]-[hash].js"),
+        // Chrome and Edge load manifest content scripts as classic scripts.
+        // Keep this entry self-contained instead of emitting an ES module import.
+        inlineDynamicImports: true,
+        entryFileNames: "content.js",
         chunkFileNames: "assets/[name]-[hash].js",
         assetFileNames: "assets/[name]-[hash][extname]",
       },
