@@ -11,6 +11,7 @@ export type Settings = {
   showExpectedCounts: boolean;
   showDeviation: boolean;
   showPlayerLuck: boolean;
+  integratedChatPanel: boolean;
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -24,6 +25,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showExpectedCounts: true,
   showDeviation: true,
   showPlayerLuck: true,
+  integratedChatPanel: false,
 };
 
 const BOOLEAN_KEYS: Array<keyof Settings> = [
@@ -37,6 +39,7 @@ const BOOLEAN_KEYS: Array<keyof Settings> = [
   "showExpectedCounts",
   "showDeviation",
   "showPlayerLuck",
+  "integratedChatPanel",
 ];
 
 export function sanitizeSettings(value: unknown): Settings {
@@ -53,7 +56,10 @@ export function sanitizeSettings(value: unknown): Settings {
 }
 
 function hasChromeStorage(): boolean {
-  return typeof chrome !== "undefined" && Boolean(chrome.storage?.sync);
+  // Use a minifier-safe check: typeof returns "object" for chrome, not "undefined"
+  // Avoid `typeof chrome !== "undefined"` which terser minifies incorrectly
+  const hasChrome = typeof chrome === "object" && chrome !== null;
+  return hasChrome && Boolean(chrome.storage?.sync);
 }
 
 export async function loadSettings(): Promise<Settings> {
@@ -86,7 +92,9 @@ export async function resetSettings(): Promise<Settings> {
 }
 
 export function subscribeToSettings(listener: (settings: Partial<Settings>) => void): () => void {
-  if (typeof chrome === "undefined" || !chrome.storage?.onChanged) {
+  // Use minifier-safe check
+  const hasChrome = typeof chrome === "object" && chrome !== null;
+  if (!hasChrome || !chrome.storage?.onChanged) {
     return () => undefined;
   }
 

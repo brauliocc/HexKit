@@ -17,6 +17,7 @@ const FEATURE_LABELS: Array<{ key: keyof Settings; label: string; description: s
   { key: "showExpectedCounts", label: "Show expected counts", description: "Show the expected number of appearances for the current roll total." },
   { key: "showDeviation", label: "Show deviation indicators", description: "Show above-normal, average, or below-normal status and the difference." },
   { key: "showPlayerLuck", label: "Show player luck", description: "Show player names, averages, totals, and luck status at game end." },
+  { key: "integratedChatPanel", label: "Integrated chat panel", description: "Embed HexKit inside the Colonist chat panel (matches Colonist theme)." },
 ];
 
 export class HexKitOverlay {
@@ -294,6 +295,463 @@ export class HexKitOverlay {
   }
 }
 
+export class IntegratedChatPanel {
+  private readonly host: HTMLDivElement;
+  private readonly toggleButton: HTMLButtonElement;
+  private readonly panel: HTMLDivElement;
+  private readonly diceView: HTMLDivElement;
+  private readonly diceViewButton: HTMLButtonElement;
+  private readonly diceExplanation: HTMLParagraphElement;
+  private readonly playerLuckContainer: HTMLDivElement;
+  private readonly status: HTMLParagraphElement;
+  private latestStats: DiceStats | null = null;
+  private diceViewMode: DiceViewMode = "table";
+  private expanded = false;
+  private chatContainer: HTMLElement | null = null;
+  private virtualScroller: HTMLElement | null = null;
+
+  constructor(
+    private settings: Settings,
+    private readonly onSettingsPatch: SettingsPatchHandler,
+    private readonly onReset: OverlayActionHandler = () => undefined,
+    private readonly onFinalize: OverlayActionHandler = () => undefined,
+    private readonly onFullscreen: OverlayActionHandler = () => undefined,
+  ) {
+    this.host = document.createElement("div");
+    this.host.id = "hexkit-integrated-host";
+    this.host.setAttribute("aria-label", "HexKit for Colonist (Integrated)");
+    this.host.innerHTML = this.template();
+
+    this.toggleButton = this.host.querySelector<HTMLButtonElement>(".integrated-toggle")!;
+    this.panel = this.host.querySelector<HTMLDivElement>(".integrated-panel")!;
+    this.diceView = this.host.querySelector<HTMLDivElement>(".integrated-dice-view")!;
+    this.diceViewButton = this.host.querySelector<HTMLButtonElement>(".integrated-dice-view-button")!;
+    this.diceExplanation = this.host.querySelector<HTMLParagraphElement>(".integrated-dice-explanation")!;
+    this.playerLuckContainer = this.host.querySelector<HTMLDivElement>(".integrated-player-luck")!;
+    this.status = this.host.querySelector<HTMLParagraphElement>(".integrated-status")!;
+
+    this.toggleButton.addEventListener("click", () => this.toggleExpanded());
+    this.diceViewButton.addEventListener("click", () => this.cycleDiceView());
+    this.host.querySelector<HTMLButtonElement>(".integrated-reset")!.addEventListener("click", () => this.onReset());
+    this.host.querySelector<HTMLButtonElement>(".integrated-finalize")!.addEventListener("click", () => this.onFinalize());
+    this.host.querySelector<HTMLButtonElement>(".integrated-fullscreen")!.addEventListener("click", () => this.onFullscreen());
+
+    this.findChatContainer();
+    this.update(settings);
+  }
+
+  private findChatContainer(): void {
+    this.chatContainer = document.querySelector<HTMLElement>('[class*="chatContainer"]');
+    if (this.chatContainer) {
+      this.virtualScroller = this.chatContainer.querySelector<HTMLElement>('[class*="virtualScroller"]');
+      console.debug("[HexKit] Found chat container for integrated panel", this.chatContainer);
+    }
+  }
+
+  mount(): void {
+    if (this.host.isConnected) return;
+    if (this.chatContainer && this.virtualScroller) {
+      // Insert before the virtual scroller so it appears at the top of chat
+      this.chatContainer.insertBefore(this.host, this.virtualScroller);
+    } else {
+      // Fallback: append to body
+      document.body.append(this.host);
+    }
+    this.refreshTheme();
+  }
+
+  unmount(): void {
+    if (this.host.isConnected) {
+      this.host.remove();
+    }
+  }
+
+  update(settings: Settings): void {
+    this.settings = settings;
+    this.host.classList.toggle("integrated", true);
+    this.host.classList.toggle("hidden", !settings.integratedChatPanel);
+    this.host.style.display = settings.integratedChatPanel ? "block" : "none";
+
+    if (this.latestStats) {
+      this.renderDiceStats(this.latestStats);
+    }
+  }
+
+  setStatus(message: string): void {
+    this.status.textContent = message;
+  }
+
+  setDiceStats(stats: DiceStats): void {
+    this.latestStats = stats;
+    this.renderDiceStats(stats);
+  }
+
+  private renderDiceStats(stats: DiceStats): void {
+    const { showObservedCounts, showExpectedCounts, showDeviation } = this.settings;
+    this.diceViewButton.textContent = `View: ${viewLabel(this.diceViewMode)}`;
+    this.diceViewButton.title = "Cycle dice view: table, bars, or compact numbers";
+    this.diceExplanation.textContent = explanationText(showObservedCounts, showExpectedCounts, showDeviation);
+
+    if (!showObservedCounts && !showExpectedCounts && !showDeviation) {
+      this.diceView.innerHTML = '<p class="empty-cell">Dice detail fields are hidden in settings.</p>';
+      return;
+    }
+
+    if (this.diceViewMode === "bars") {
+      this.diceView.innerHTML = renderBarView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+    } else if (this.diceViewMode === "numbers") {
+      this.diceView.innerHTML = renderNumberView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+    } else {
+      this.diceView.innerHTML = renderTableView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+    }
+  }
+
+  private cycleDiceView(): void {
+    const currentIndex = DICE_VIEW_MODES.indexOf(this.diceViewMode);
+    this.diceViewMode = DICE_VIEW_MODES[(currentIndex + 1) % DICE_VIEW_MODES.length];
+    if (this.latestStats) {
+      this.renderDiceStats(this.latestStats);
+    } else {
+      this.diceViewButton.textContent = `View: ${viewLabel(this.diceViewMode)}`;
+    }
+  }
+
+  setPlayerLuck(players: PlayerLuck[], finalized = true): void {
+    this.playerLuckContainer.hidden = !finalized || !this.settings.endGameLuckEnabled || !this.settings.showPlayerLuck;
+    this.playerLuckContainer.innerHTML = players.length === 0
+      ? `<div class="empty-cell">No player-attributed rolls yet.</div>`
+      : players.map((player) => `
+        <div class="luck-row">
+          <strong>${escapeText(player.playerName)}</strong>
+          <span>${player.rolls} rolls</span>
+          <span class="luck-detail">avg ${player.average.toFixed(1)} · Δ ${formatSigned(player.deviation)} · z ${formatScore(player.zScore)}</span>
+          <span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "N/A" : statusLabel(player.status)}</span>
+        </div>
+      `).join("");
+  }
+
+  setFullscreenState(active: boolean): void {
+    const btn = this.host.querySelector<HTMLButtonElement>(".integrated-fullscreen");
+    if (btn) {
+      btn.textContent = active ? "Exit Fullscreen" : "Fullscreen";
+      btn.setAttribute("aria-pressed", String(active));
+    }
+  }
+
+  refreshTheme(): void {
+    const rootStyle = getComputedStyle(document.documentElement);
+    const bodyStyle = document.body ? getComputedStyle(document.body) : undefined;
+    const themeHint = document.documentElement.dataset.theme ?? document.body?.dataset.theme;
+    const background = rootStyle.backgroundColor || bodyStyle?.backgroundColor || "";
+    const isDark = themeHint?.toLowerCase().includes("dark") || looksDark(background) || (
+      !themeHint && window.matchMedia("(prefers-color-scheme: dark)").matches
+    );
+
+    this.host.dataset.theme = isDark ? "dark" : "light";
+  }
+
+  private toggleExpanded(): void {
+    this.expanded = !this.expanded;
+    this.panel.hidden = !this.expanded;
+    this.toggleButton.setAttribute("aria-expanded", String(this.expanded));
+    this.toggleButton.textContent = this.expanded ? "▲ HexKit ▼" : "▼ HexKit ▲";
+  }
+
+  private template(): string {
+    return `
+      <style>${INTEGRATED_STYLES}</style>
+      <div class="integrated-root" hidden>
+        <button class="integrated-toggle" type="button" aria-expanded="false">▼ HexKit ▲</button>
+        <section class="integrated-panel" hidden aria-label="HexKit integrated panel">
+          <header class="integrated-header">
+            <span class="integrated-title">HexKit</span>
+          </header>
+          <div class="integrated-dice-section">
+            <div class="integrated-dice-header">
+              <span>Dice Statistics</span>
+              <button class="integrated-dice-view-button" type="button" title="Cycle dice view">View: table</button>
+            </div>
+            <p class="integrated-dice-explanation">Now = observed count across all tracked players. Expected = total tracked rolls × the standard 2d6 chance for that sum.</p>
+            <div class="integrated-dice-view"></div>
+          </div>
+          <div class="integrated-player-luck" hidden>
+            <div class="integrated-section-header">End-Game Luck</div>
+            <div class="integrated-player-luck-body"></div>
+          </div>
+          <div class="integrated-actions">
+            <button class="integrated-action integrated-fullscreen" type="button" aria-pressed="false">Fullscreen</button>
+            <button class="integrated-action integrated-finalize" type="button">Finalize Game</button>
+            <button class="integrated-action integrated-reset" type="button">Reset Data</button>
+          </div>
+          <p class="integrated-status">Ready</p>
+        </section>
+      </div>
+    `;
+  }
+}
+
+const INTEGRATED_STYLES = `
+  .integrated-root {
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 13px;
+    border-radius: 8px;
+    background: var(--colonist-bg);
+    border: 1px solid var(--colonist-border);
+    overflow: hidden;
+    margin-bottom: 8px;
+  }
+
+  .integrated-toggle {
+    width: 100%;
+    padding: 10px 12px;
+    background: var(--colonist-beige);
+    border: none;
+    border-bottom: 1px solid var(--colonist-border);
+    color: var(--colonist-text);
+    font-weight: 700;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .integrated-toggle:hover {
+    background: var(--colonist-beige-dark);
+  }
+
+  .integrated-panel {
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .integrated-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--colonist-border);
+  }
+
+  .integrated-title {
+    font-weight: 800;
+    font-size: 14px;
+    color: var(--colonist-text);
+  }
+
+  .integrated-dice-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .integrated-dice-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-weight: 700;
+    font-size: 12px;
+    color: var(--colonist-muted);
+  }
+
+  .integrated-dice-view-button {
+    background: var(--colonist-accent-soft);
+    border: 1px solid transparent;
+    border-radius: 6px;
+    color: var(--colonist-text);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 4px 8px;
+    cursor: pointer;
+  }
+
+  .integrated-dice-view-button:hover {
+    border-color: var(--colonist-accent);
+  }
+
+  .integrated-dice-explanation {
+    font-size: 10px;
+    color: var(--colonist-muted);
+    line-height: 1.4;
+    margin: 0;
+  }
+
+  .integrated-dice-view {
+    max-height: 250px;
+    overflow: auto;
+  }
+
+  .integrated-section-header {
+    font-weight: 700;
+    font-size: 12px;
+    color: var(--colonist-muted);
+    margin-bottom: 8px;
+  }
+
+  .integrated-player-luck-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 200px;
+    overflow: auto;
+  }
+
+  .luck-row {
+    display: grid;
+    grid-template-columns: 1fr auto auto auto;
+    gap: 8px;
+    padding: 8px;
+    background: var(--colonist-surface);
+    border-radius: 6px;
+    font-size: 11px;
+    align-items: center;
+  }
+
+  .luck-row strong {
+    color: var(--colonist-text);
+  }
+
+  .luck-row span {
+    color: var(--colonist-muted);
+  }
+
+  .luck-detail {
+    font-size: 9px;
+    white-space: nowrap;
+  }
+
+  .luck-label {
+    font-weight: 700;
+    font-size: 10px;
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+
+  .luck-above { background: var(--colonist-green); color: white; }
+  .luck-below { background: var(--colonist-red); color: white; }
+  .luck-average, .luck-insufficient { background: var(--colonist-accent); color: white; }
+
+  .integrated-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--colonist-border);
+  }
+
+  .integrated-action {
+    flex: 1;
+    min-width: 80px;
+    padding: 8px 10px;
+    background: transparent;
+    border: 1px solid var(--colonist-border);
+    border-radius: 6px;
+    color: var(--colonist-muted);
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .integrated-action:hover {
+    background: var(--colonist-surface);
+    color: var(--colonist-text);
+    border-color: var(--colonist-accent);
+  }
+
+  .integrated-status {
+    font-size: 11px;
+    color: var(--colonist-muted);
+    margin: 0;
+    padding-top: 8px;
+    border-top: 1px solid var(--colonist-border);
+  }
+
+  .empty-cell {
+    color: var(--colonist-muted);
+    padding: 12px;
+    text-align: center;
+    font-size: 11px;
+  }
+
+  /* Table styles for integrated panel */
+  .integrated-dice-view .table-wrap {
+    max-height: 250px;
+    overflow: auto;
+  }
+
+  .integrated-dice-view table {
+    border-collapse: collapse;
+    font-size: 11px;
+    width: 100%;
+  }
+
+  .integrated-dice-view th,
+  .integrated-dice-view td {
+    border-top: 1px solid var(--colonist-border);
+    padding: 6px 10px;
+    text-align: right;
+  }
+
+  .integrated-dice-view th:first-child,
+  .integrated-dice-view td:first-child {
+    text-align: left;
+  }
+
+  .integrated-dice-view thead th {
+    color: var(--colonist-muted);
+    font-size: 9px;
+    font-weight: 700;
+  }
+
+  .integrated-dice-view tbody th {
+    font-weight: 700;
+    color: var(--colonist-text);
+  }
+
+  .status-dot {
+    background: var(--colonist-muted);
+    border-radius: 50%;
+    display: inline-block;
+    height: 7px;
+    vertical-align: middle;
+    width: 7px;
+  }
+
+  .status-above { background: var(--colonist-green); }
+  .status-below { background: var(--colonist-red); }
+  .status-average { background: var(--colonist-accent); }
+
+  .delta-value { margin-left: 4px; }
+
+  /* Bar view styles */
+  .bar-legend { align-items: center; color: var(--colonist-muted); display: flex; font-size: 9px; gap: 4px; padding: 0 0 7px; }
+  .bar-key { border-radius: 2px; display: inline-block; height: 7px; width: 14px; }
+  .bar-key.actual { background: var(--colonist-accent); margin-left: 2px; }
+  .bar-key.expected { background: var(--colonist-text); margin-left: 5px; opacity: .65; width: 2px; }
+  .bar-list { display: grid; gap: 5px; padding: 0 0 11px; }
+  .bar-row { align-items: center; display: grid; gap: 6px; grid-template-columns: 18px minmax(0, 1fr) auto; min-height: 15px; }
+  .bar-sum { font-size: 10px; font-weight: 700; }
+  .bar-track { background: var(--colonist-surface-strong); border-radius: 4px; height: 9px; min-width: 0; position: relative; }
+  .bar-fill { border-radius: 4px; display: block; height: 100%; min-width: 2px; }
+  .bar-fill.bar-above { background: var(--colonist-green); }
+  .bar-fill.bar-below { background: var(--colonist-red); }
+  .bar-fill.bar-average, .bar-fill.bar-neutral { background: var(--colonist-accent); }
+  .expected-marker { background: var(--colonist-text); border: 1px solid var(--colonist-bg); border-radius: 1px; height: 13px; position: absolute; top: -2px; transform: translateX(-1px); width: 2px; }
+  .bar-value { color: var(--colonist-muted); font-size: 9px; min-width: 34px; text-align: right; }
+
+  /* Number view styles */
+  .number-list { display: grid; gap: 4px; padding: 0 0 11px; }
+  .number-row { align-items: center; border-top: 1px solid var(--colonist-border); display: grid; gap: 6px; grid-template-columns: 18px repeat(4, minmax(0, 1fr)); padding: 5px 0; }
+  .number-sum { font-size: 11px; }
+  .number-row span { display: flex; flex-direction: column; min-width: 0; text-align: right; }
+  .number-row b { font-size: 10px; font-weight: 700; }
+  .number-row small { color: var(--colonist-muted); font-size: 8px; margin-top: 1px; }
+  .number-status { align-items: flex-end; }
+  .number-status .status-dot { margin-bottom: 2px; }
+`;
+
 function renderTableView(
   sums: DiceStats["sums"],
   showObserved: boolean,
@@ -450,6 +908,69 @@ const STYLES = `
     position: fixed;
     inset: 16px 16px auto auto;
     z-index: 2147483647;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+  }
+
+  :host([data-theme="dark"]) .root {
+    --hexkit-bg: #18202b;
+    --hexkit-surface: #202a38;
+    --hexkit-surface-strong: #293548;
+    --hexkit-text: #f1f5fb;
+    --hexkit-muted: #a7b2c2;
+    --hexkit-border: rgba(224, 234, 249, .14);
+    --hexkit-accent: #a5afff;
+    --hexkit-accent-soft: rgba(165, 175, 255, .16);
+    --hexkit-shadow: 0 18px 48px rgba(0, 0, 0, .38);
+  }
+
+  /* Colonist theme variables (matched from Colonist CSS) */
+  .root.integrated {
+    --colonist-bg: var(--hexkit-bg);
+    --colonist-surface: var(--hexkit-surface);
+    --colonist-surface-strong: var(--hexkit-surface-strong);
+    --colonist-text: var(--hexkit-text);
+    --colonist-muted: var(--hexkit-muted);
+    --colonist-border: var(--hexkit-border);
+    --colonist-accent: #5c68d9;
+    --colonist-accent-soft: rgba(92, 104, 217, .14);
+    --colonist-beige: #f5f0e8;
+    --colonist-beige-dark: #e8e0d0;
+    --colonist-red: #cf4449;
+    --colonist-blue: #3d3d3d;
+    --colonist-green: #4a9b4a;
+  }
+
+  :host([data-theme="dark"]) .root.integrated {
+    --colonist-bg: #18202b;
+    --colonist-surface: #202a38;
+    --colonist-surface-strong: #293548;
+    --colonist-text: #f1f5fb;
+    --colonist-muted: #a7b2c2;
+    --colonist-border: rgba(224, 234, 249, .14);
+    --colonist-accent: #a5afff;
+    --colonist-accent-soft: rgba(165, 175, 255, .16);
+    --colonist-beige: #2a241e;
+    --colonist-beige-dark: #352d24;
+    --colonist-red: #e87474;
+    --colonist-blue: #a7b2c2;
+    --colonist-green: #6bc56b;
+  }
+
+  .toggle-button {
+    flex-shrink: 0;
+  }
+
+  .panel {
+    background: var(--hexkit-bg);
+    border: 1px solid var(--hexkit-border);
+    border-radius: 18px;
+    box-shadow: var(--hexkit-shadow);
+    margin-top: 10px;
+    overflow: hidden;
+    width: min(340px, calc(100vw - 32px));
+    position: relative;
   }
 
   :host([data-theme="dark"]) .root {

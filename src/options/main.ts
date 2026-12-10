@@ -15,6 +15,7 @@ const fields: Array<{ key: keyof Settings; label: string; description: string }>
   { key: "showExpectedCounts", label: "Show expected counts", description: "Show expected appearances and theoretical chance for each sum." },
   { key: "showDeviation", label: "Show deviation indicators", description: "Show above-normal, average, or below-normal status and the difference." },
   { key: "showPlayerLuck", label: "Show player luck", description: "Show player names, averages, totals, and luck status at game end." },
+  { key: "integratedChatPanel", label: "Integrated chat panel", description: "Embed HexKit inside the Colonist chat panel (matches Colonist theme)." },
 ];
 
 async function render(): Promise<void> {

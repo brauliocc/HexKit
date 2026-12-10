@@ -4,12 +4,14 @@ import { TradeObserver } from "../features/trades/observer";
 import type { DiceStats } from "../features/dice/types";
 import { loadSettings, sanitizeSettings, saveSettings, subscribeToSettings, type Settings } from "../shared/settings";
 import { findDiceHistoryRoot, findGameEndSignal, hasVisibleGameEndText } from "./dom-discovery";
-import { HexKitOverlay } from "./ui/overlay";
+import { HexKitOverlay, IntegratedChatPanel } from "./ui/overlay";
 
 const SUPPORTED_HOSTS = new Set(["colonist.io", "www.colonist.io"]);
 
 async function start(): Promise<void> {
+  console.debug("[HexKit] Content script starting on", window.location.hostname);
   if (!SUPPORTED_HOSTS.has(window.location.hostname) || document.getElementById("hexkit-overlay-host")) {
+    console.debug("[HexKit] Early exit: unsupported host or already loaded");
     return;
   }
 
@@ -20,9 +22,58 @@ async function start(): Promise<void> {
   let latestStats: DiceStats | null = null;
   let finalized = false;
   const fullscreen = new FullscreenController();
+
+  // Integrated chat panel (optional)
+  let integratedPanel: IntegratedChatPanel | null = null;
+  const maybeMountIntegratedPanel = (): void => {
+    if (settings.integratedChatPanel && !integratedPanel) {
+      integratedPanel = new IntegratedChatPanel(settings, async (patch) => {
+        settings = await saveSettings(patch);
+        overlay.update(settings);
+        integratedPanel?.update(settings);
+      },
+      () => {
+        tracker?.reset();
+        latestStats = null;
+        finalized = false;
+        overlay.setPlayerLuck([], false);
+        overlay.setStatus("Current-game dice data was reset.");
+        integratedPanel?.setPlayerLuck([], false);
+        integratedPanel?.setStatus("Current-game dice data was reset.");
+      },
+      () => {
+        finalized = true;
+        overlay.setPlayerLuck(latestStats?.players ?? []);
+        overlay.setStatus(latestStats ? "Game finalized. Player luck is based on recorded rolls." : "No dice rolls were recorded for this game.");
+        integratedPanel?.setPlayerLuck(latestStats?.players ?? []);
+        integratedPanel?.setStatus(latestStats ? "Game finalized. Player luck is based on recorded rolls." : "No dice rolls were recorded for this game.");
+      },
+      () => {
+        if (!settings.fullscreenEnabled) {
+          overlay.setStatus("Fullscreen is disabled in settings.");
+          integratedPanel?.setStatus("Fullscreen is disabled in settings.");
+          return;
+        }
+
+        void fullscreen.toggle().catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : "Fullscreen could not be enabled.";
+          overlay.setStatus(message);
+          integratedPanel?.setStatus(message);
+        });
+      });
+      integratedPanel.mount();
+      console.debug("[HexKit] Integrated chat panel mounted");
+    } else if (!settings.integratedChatPanel && integratedPanel) {
+      integratedPanel.unmount();
+      integratedPanel = null;
+      console.debug("[HexKit] Integrated chat panel unmounted");
+    }
+  };
+
   const overlay = new HexKitOverlay(settings, async (patch) => {
     settings = await saveSettings(patch);
     overlay.update(settings);
+    integratedPanel?.update(settings);
   },
   () => {
     tracker?.reset();
@@ -30,11 +81,15 @@ async function start(): Promise<void> {
     finalized = false;
     overlay.setPlayerLuck([], false);
     overlay.setStatus("Current-game dice data was reset.");
+    integratedPanel?.setPlayerLuck([], false);
+    integratedPanel?.setStatus("Current-game dice data was reset.");
   },
   () => {
     finalized = true;
     overlay.setPlayerLuck(latestStats?.players ?? []);
     overlay.setStatus(latestStats ? "Game finalized. Player luck is based on recorded rolls." : "No dice rolls were recorded for this game.");
+    integratedPanel?.setPlayerLuck(latestStats?.players ?? []);
+    integratedPanel?.setStatus(latestStats ? "Game finalized. Player luck is based on recorded rolls." : "No dice rolls were recorded for this game.");
   },
   () => {
     if (!settings.fullscreenEnabled) {
@@ -48,9 +103,13 @@ async function start(): Promise<void> {
     });
   });
 
-  fullscreen.setListener((active) => overlay.setFullscreenState(active));
+  fullscreen.setListener((active) => {
+    overlay.setFullscreenState(active);
+    integratedPanel?.setFullscreenState(active);
+  });
   overlay.mount();
   overlay.setFullscreenState(fullscreen.isActive());
+  maybeMountIntegratedPanel();
   const handleFullscreenChange = (): void => fullscreen.handleFullscreenChange();
   document.addEventListener("fullscreenchange", handleFullscreenChange);
 
@@ -96,17 +155,26 @@ async function start(): Promise<void> {
     if (!historyRoot || historyRoot === trackedRoot) {
       if (!historyRoot) {
         overlay.setStatus("Waiting for a visible dice history.");
+        console.debug("[HexKit] Dice history root not found");
+      } else {
+        console.debug("[HexKit] Dice history root already tracked");
       }
       return;
     }
 
+    console.debug("[HexKit] Attaching dice tracker to history root", historyRoot);
     stopTracker();
     trackedRoot = historyRoot;
-    tracker = new DiceTracker(historyRoot, (stats) => {
+    tracker = new DiceTracker(historyRoot, (stats, event) => {
       latestStats = stats;
       overlay.setDiceStats(stats);
+      integratedPanel?.setDiceStats(stats);
+      if (event) {
+        console.debug("[HexKit] New dice event:", event.playerName, event.total, event.dice);
+      }
       if (finalized && settings.endGameLuckEnabled) {
         overlay.setPlayerLuck(stats.players);
+        integratedPanel?.setPlayerLuck(stats.players);
       }
     });
     tracker.start();
@@ -117,10 +185,15 @@ async function start(): Promise<void> {
       return;
     }
 
-    if (findGameEndSignal() || hasVisibleGameEndText()) {
+    const signal = findGameEndSignal();
+    const text = hasVisibleGameEndText();
+    if (signal || text) {
+      console.debug("[HexKit] Game end detected - signal:", !!signal, "text:", !!text);
       finalized = true;
       overlay.setPlayerLuck(latestStats?.players ?? []);
       overlay.setStatus("Game ended. Player luck is based on recorded rolls.");
+      integratedPanel?.setPlayerLuck(latestStats?.players ?? []);
+      integratedPanel?.setStatus("Game ended. Player luck is based on recorded rolls.");
     }
   };
 
@@ -143,6 +216,8 @@ async function start(): Promise<void> {
   const unsubscribe = subscribeToSettings((changedSettings) => {
     settings = sanitizeSettings({ ...settings, ...changedSettings });
     overlay.update(settings);
+    integratedPanel?.update(settings);
+    maybeMountIntegratedPanel();
     scheduleDiscovery();
   });
 
@@ -161,6 +236,7 @@ async function start(): Promise<void> {
     unsubscribe();
     stopTracker();
     stopTradeObserver();
+    integratedPanel?.unmount();
     document.removeEventListener("fullscreenchange", handleFullscreenChange);
     themeObserver.disconnect();
     discoveryObserver.disconnect();
