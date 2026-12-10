@@ -16,6 +16,7 @@ export type SumStat = {
   total: number;
   observed: number;
   expected: number;
+  probability: number;
   deviation: number;
   zScore: number;
   status: DiceStatus;
@@ -26,6 +27,8 @@ export type PlayerLuck = {
   rolls: number;
   total: number;
   expectedTotal: number;
+  average: number;
+  deviation: number;
   zScore: number | null;
   status: DiceStatus | "insufficient";
 };

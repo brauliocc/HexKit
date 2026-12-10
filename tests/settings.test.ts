@@ -10,6 +10,10 @@ describe("settings", () => {
       fullscreenEnabled: true,
       autoRejectTrades: false,
       compactMode: false,
+      showObservedCounts: true,
+      showExpectedCounts: true,
+      showDeviation: true,
+      showPlayerLuck: true,
     });
   });
 
@@ -28,6 +32,10 @@ describe("settings", () => {
       fullscreenEnabled: false,
       autoRejectTrades: true,
       compactMode: true,
+      showObservedCounts: false,
+      showExpectedCounts: false,
+      showDeviation: false,
+      showPlayerLuck: false,
     })).toEqual({
       panelEnabled: false,
       diceTrackingEnabled: false,
@@ -35,6 +43,10 @@ describe("settings", () => {
       fullscreenEnabled: false,
       autoRejectTrades: true,
       compactMode: true,
+      showObservedCounts: false,
+      showExpectedCounts: false,
+      showDeviation: false,
+      showPlayerLuck: false,
     });
   });
 });

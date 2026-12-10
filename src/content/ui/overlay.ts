@@ -3,6 +3,9 @@ import type { Settings } from "../../shared/settings";
 
 export type SettingsPatchHandler = (patch: Partial<Settings>) => void | Promise<void>;
 export type OverlayActionHandler = () => void;
+export type DiceViewMode = "table" | "bars" | "numbers";
+
+const DICE_VIEW_MODES: DiceViewMode[] = ["table", "bars", "numbers"];
 
 const FEATURE_LABELS: Array<{ key: keyof Settings; label: string; description: string }> = [
   { key: "diceTrackingEnabled", label: "Dice statistics", description: "Track visible game rolls and compare them with the 2d6 distribution." },
@@ -10,6 +13,10 @@ const FEATURE_LABELS: Array<{ key: keyof Settings; label: string; description: s
   { key: "fullscreenEnabled", label: "Fullscreen control", description: "Show a browser fullscreen control inside the page." },
   { key: "autoRejectTrades", label: "Auto-reject trades", description: "Reject incoming trades only when the requested resources are unavailable." },
   { key: "compactMode", label: "Compact panel", description: "Use a smaller in-page panel footprint." },
+  { key: "showObservedCounts", label: "Show observed counts", description: "Show how many times each sum has appeared across tracked rolls." },
+  { key: "showExpectedCounts", label: "Show expected counts", description: "Show the expected number of appearances for the current roll total." },
+  { key: "showDeviation", label: "Show deviation indicators", description: "Show above-normal, average, or below-normal status and the difference." },
+  { key: "showPlayerLuck", label: "Show player luck", description: "Show player names, averages, totals, and luck status at game end." },
 ];
 
 export class HexKitOverlay {
@@ -20,7 +27,10 @@ export class HexKitOverlay {
   private readonly settingsPanel: HTMLDivElement;
   private readonly status: HTMLParagraphElement;
   private readonly diceCount: HTMLElement;
-  private readonly diceTable: HTMLTableSectionElement;
+  private readonly diceViewButton: HTMLButtonElement;
+  private readonly diceView: HTMLDivElement;
+  private readonly diceExplanation: HTMLParagraphElement;
+  private readonly diceLegend: HTMLSpanElement;
   private readonly playerLuckCard: HTMLDivElement;
   private readonly playersTable: HTMLTableSectionElement;
   private readonly fullscreenButton: HTMLButtonElement;
@@ -28,6 +38,8 @@ export class HexKitOverlay {
   private readonly settingsButton: HTMLButtonElement;
   private readonly closeSettingsButton: HTMLButtonElement;
   private readonly featureInputs = new Map<keyof Settings, HTMLInputElement>();
+  private latestStats: DiceStats | null = null;
+  private diceViewMode: DiceViewMode = "table";
   private expanded = false;
   private settingsOpen = false;
 
@@ -49,7 +61,10 @@ export class HexKitOverlay {
     this.settingsPanel = this.shadow.querySelector<HTMLDivElement>(".settings-panel")!;
     this.status = this.shadow.querySelector<HTMLParagraphElement>(".status")!;
     this.diceCount = this.shadow.querySelector<HTMLElement>(".dice-count")!;
-    this.diceTable = this.shadow.querySelector<HTMLTableSectionElement>(".dice-table-body")!;
+    this.diceViewButton = this.shadow.querySelector<HTMLButtonElement>(".dice-view-button")!;
+    this.diceView = this.shadow.querySelector<HTMLDivElement>(".dice-view")!;
+    this.diceExplanation = this.shadow.querySelector<HTMLParagraphElement>(".dice-explanation")!;
+    this.diceLegend = this.shadow.querySelector<HTMLSpanElement>(".dice-legend")!;
     this.playerLuckCard = this.shadow.querySelector<HTMLDivElement>(".player-luck-card")!;
     this.playersTable = this.shadow.querySelector<HTMLTableSectionElement>(".players-table-body")!;
     this.fullscreenButton = this.shadow.querySelector<HTMLButtonElement>(".fullscreen-button")!;
@@ -71,6 +86,7 @@ export class HexKitOverlay {
     this.shadow.querySelector<HTMLButtonElement>(".reset-button")!.addEventListener("click", () => this.onReset());
     this.shadow.querySelector<HTMLButtonElement>(".finalize-button")!.addEventListener("click", () => this.onFinalize());
     this.fullscreenButton.addEventListener("click", () => this.onFullscreen());
+    this.diceViewButton.addEventListener("click", () => this.cycleDiceView());
 
     this.update(settings);
   }
@@ -86,13 +102,16 @@ export class HexKitOverlay {
     this.settings = settings;
     this.root.toggleAttribute("data-panel-disabled", !settings.panelEnabled);
     this.root.classList.toggle("compact", settings.compactMode);
-    if (!settings.endGameLuckEnabled) {
-      this.playerLuckCard.hidden = true;
-    }
+    this.playerLuckCard.hidden = !settings.endGameLuckEnabled || !settings.showPlayerLuck;
     this.fullscreenButton.hidden = !settings.fullscreenEnabled;
+    this.diceLegend.hidden = !settings.showDeviation;
 
     for (const [key, input] of this.featureInputs) {
       input.checked = settings[key];
+    }
+
+    if (this.latestStats) {
+      this.renderDiceStats(this.latestStats);
     }
 
     this.toggleButton.setAttribute("aria-label", settings.panelEnabled ? "Open HexKit panel" : "Open HexKit settings");
@@ -104,30 +123,53 @@ export class HexKitOverlay {
   }
 
   setDiceStats(stats: DiceStats): void {
-    this.diceCount.textContent = `${stats.rollCount} ${stats.rollCount === 1 ? "roll" : "rolls"}`;
-    this.diceTable.innerHTML = stats.sums.map((stat) => `
-      <tr>
-        <th scope="row">${stat.total}</th>
-        <td>${stat.observed}</td>
-        <td>${formatExpected(stat.expected)}</td>
-        <td><span class="status-dot status-${stat.status}" aria-label="${statusLabel(stat.status)}"></span><span class="sr-only">${statusLabel(stat.status)}</span></td>
-      </tr>
-    `).join("");
+    this.latestStats = stats;
+    this.renderDiceStats(stats);
+  }
 
-    this.status.textContent = stats.rollCount === 0
-      ? "Waiting for a visible dice event."
-      : `${stats.rollCount} roll${stats.rollCount === 1 ? "" : "s"} compared with the 2d6 bell curve.`;
+  private renderDiceStats(stats: DiceStats): void {
+    const { showObservedCounts, showExpectedCounts, showDeviation } = this.settings;
+    this.diceCount.textContent = `${stats.rollCount} tracked ${stats.rollCount === 1 ? "roll" : "rolls"}`;
+    this.diceViewButton.textContent = `View: ${viewLabel(this.diceViewMode)}`;
+    this.diceViewButton.title = "Cycle dice view: table, bars, or compact numbers";
+    this.diceExplanation.textContent = explanationText(showObservedCounts, showExpectedCounts, showDeviation);
+
+    if (!showObservedCounts && !showExpectedCounts && !showDeviation) {
+      this.diceView.innerHTML = '<p class="empty-cell">Dice detail fields are hidden in settings.</p>';
+      return;
+    }
+
+    if (this.diceViewMode === "bars") {
+      this.diceView.innerHTML = renderBarView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+    } else if (this.diceViewMode === "numbers") {
+      this.diceView.innerHTML = renderNumberView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+    } else {
+      this.diceView.innerHTML = renderTableView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+    }
+  }
+
+  private cycleDiceView(): void {
+    const currentIndex = DICE_VIEW_MODES.indexOf(this.diceViewMode);
+    this.diceViewMode = DICE_VIEW_MODES[(currentIndex + 1) % DICE_VIEW_MODES.length];
+    if (this.latestStats) {
+      this.renderDiceStats(this.latestStats);
+    } else {
+      this.diceViewButton.textContent = `View: ${viewLabel(this.diceViewMode)}`;
+    }
   }
 
   setPlayerLuck(players: PlayerLuck[], finalized = true): void {
-    this.playerLuckCard.hidden = !finalized;
+    this.playerLuckCard.hidden = !finalized || !this.settings.endGameLuckEnabled || !this.settings.showPlayerLuck;
     this.playersTable.innerHTML = players.length === 0
       ? `<tr><td class="empty-cell" colspan="4">No player-attributed rolls yet.</td></tr>`
       : players.map((player) => `
         <tr>
           <th scope="row">${escapeText(player.playerName)}</th>
           <td>${player.rolls}</td>
-          <td>${player.total} / ${player.expectedTotal}</td>
+          <td>
+            <strong>${player.total} / ${player.expectedTotal}</strong>
+            <small class="luck-detail">avg ${player.average.toFixed(1)} · Δ ${formatSigned(player.deviation)} · z ${formatScore(player.zScore)}</small>
+          </td>
           <td><span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "N/A" : statusLabel(player.status)}</span></td>
         </tr>
       `).join("");
@@ -200,15 +242,16 @@ export class HexKitOverlay {
             <div class="dice-card-heading">
               <div>
                 <span class="summary-label">Dice statistics</span>
-                <strong class="dice-count">0 rolls</strong>
+                <strong class="dice-count">0 tracked rolls</strong>
               </div>
-              <span class="legend"><span class="status-dot status-above"></span> high <span class="status-dot status-average"></span> normal <span class="status-dot status-below"></span> low</span>
+              <div class="dice-card-tools">
+                <span class="legend dice-legend"><span class="status-dot status-above"></span> high <span class="status-dot status-average"></span> normal <span class="status-dot status-below"></span> low</span>
+                <button class="view-button dice-view-button" type="button">View: table</button>
+              </div>
             </div>
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th scope="col">Sum</th><th scope="col">Now</th><th scope="col">Expected</th><th scope="col"><span class="sr-only">Status</span></th></tr></thead>
-                <tbody class="dice-table-body"></tbody>
-              </table>
+            <p class="dice-explanation">Now = observed count across all tracked players. Expected = total tracked rolls × the standard 2d6 chance for that sum.</p>
+            <div class="dice-view">
+              <div class="table-wrap"><table><thead><tr><th scope="col">Sum</th><th scope="col">Now</th><th scope="col">Expected</th><th scope="col">Chance</th><th scope="col">Δ / status</th></tr></thead><tbody><tr><td class="empty-cell" colspan="5">Waiting for a visible dice event.</td></tr></tbody></table></div>
             </div>
           </div>
           <div class="player-luck-card" hidden>
@@ -220,7 +263,7 @@ export class HexKitOverlay {
             </div>
             <div class="table-wrap">
               <table>
-                <thead><tr><th scope="col">Player</th><th scope="col">Rolls</th><th scope="col">Total / exp.</th><th scope="col">Result</th></tr></thead>
+                <thead><tr><th scope="col">Player</th><th scope="col">Rolls</th><th scope="col">Total / expected</th><th scope="col">Result</th></tr></thead>
                 <tbody class="players-table-body"></tbody>
               </table>
             </div>
@@ -249,6 +292,104 @@ export class HexKitOverlay {
       </div>
     `;
   }
+}
+
+function renderTableView(
+  sums: DiceStats["sums"],
+  showObserved: boolean,
+  showExpected: boolean,
+  showDeviation: boolean,
+): string {
+  const headers = ["<th scope=\"col\">Sum</th>"];
+  if (showObserved) headers.push("<th scope=\"col\">Now</th>");
+  if (showExpected) headers.push("<th scope=\"col\">Expected</th><th scope=\"col\">Chance</th>");
+  if (showDeviation) headers.push("<th scope=\"col\">Δ / status</th>");
+
+  const rows = sums.map((stat) => {
+    const cells = [`<th scope=\"row\">${stat.total}</th>`];
+    if (showObserved) cells.push(`<td>${stat.observed}</td>`);
+    if (showExpected) cells.push(`<td>${formatExpected(stat.expected)}</td><td>${formatPercent(stat.probability)}</td>`);
+    if (showDeviation) cells.push(`<td><span class=\"status-dot status-${stat.status}\"></span><span class=\"delta-value\">${formatSigned(stat.deviation)}</span><span class=\"sr-only\">${statusLabel(stat.status)}</span></td>`);
+    return `<tr>${cells.join("")}</tr>`;
+  }).join("");
+
+  return `<div class=\"table-wrap\"><table><thead><tr>${headers.join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+function renderBarView(
+  sums: DiceStats["sums"],
+  showObserved: boolean,
+  showExpected: boolean,
+  showDeviation: boolean,
+): string {
+  const maxValue = Math.max(1, ...sums.map((stat) => Math.max(showObserved ? stat.observed : 0, showExpected ? stat.expected : 0)));
+  const rows = sums.map((stat) => {
+    const observedWidth = (stat.observed / maxValue) * 100;
+    const expectedPosition = (stat.expected / maxValue) * 100;
+    const label = `${stat.total}: ${showObserved ? `${stat.observed} now` : ""}${showObserved && showExpected ? ", " : ""}${showExpected ? `${formatExpected(stat.expected)} expected` : ""}${showDeviation ? `, ${statusLabel(stat.status)}` : ""}`;
+    const barStatus = showDeviation ? stat.status : "neutral";
+    return `<div class=\"bar-row\" role=\"listitem\" title=\"${label}\">
+      <span class=\"bar-sum\">${stat.total}</span>
+      <div class=\"bar-track\" aria-label=\"${label}\">
+        ${showObserved ? `<span class=\"bar-fill bar-${barStatus}\" style=\"width:${observedWidth.toFixed(2)}%\"></span>` : ""}
+        ${showExpected ? `<span class=\"expected-marker\" style=\"left:${expectedPosition.toFixed(2)}%\"></span>` : ""}
+      </div>
+      <span class=\"bar-value\">${showObserved ? stat.observed : ""}${showObserved && showExpected ? " / " : ""}${showExpected ? formatExpected(stat.expected) : ""}</span>
+    </div>`;
+  }).join("");
+
+  const legend = [
+    showObserved ? `<span class=\"bar-key actual\"></span> now` : "",
+    showExpected ? `<span class=\"bar-key expected\"></span> expected` : "",
+  ].join(" ");
+  return `<div class=\"bar-legend\">${legend}</div><div class=\"bar-list\" role=\"list\">${rows}</div>`;
+}
+
+function renderNumberView(
+  sums: DiceStats["sums"],
+  showObserved: boolean,
+  showExpected: boolean,
+  showDeviation: boolean,
+): string {
+  const rows = sums.map((stat) => `<div class=\"number-row\">
+    <strong class=\"number-sum\">${stat.total}</strong>
+    ${showObserved ? `<span><b>${stat.observed}</b><small>now</small></span>` : ""}
+    ${showExpected ? `<span><b>${formatExpected(stat.expected)}</b><small>expected</small></span>` : ""}
+    ${showExpected ? `<span><b>${formatPercent(stat.probability)}</b><small>chance</small></span>` : ""}
+    ${showDeviation ? `<span class=\"number-status\"><i class=\"status-dot status-${stat.status}\"></i><b>${formatSigned(stat.deviation)}</b><small>${statusLabel(stat.status)}</small></span>` : ""}
+  </div>`).join("");
+  return `<div class=\"number-list\">${rows}</div>`;
+}
+
+function viewLabel(mode: DiceViewMode): string {
+  return mode === "bars" ? "bars" : mode === "numbers" ? "numbers" : "table";
+}
+
+function explanationText(showObserved: boolean, showExpected: boolean, showDeviation: boolean): string {
+  const parts: string[] = [];
+  if (showObserved) {
+    parts.push("Now = observed count across all tracked players");
+  }
+  if (showExpected) {
+    parts.push("Expected = total tracked rolls × the standard 2d6 chance for that sum");
+  }
+  if (showDeviation) {
+    parts.push("Δ = Now − Expected");
+  }
+  return `${parts.join(". ")}.`;
+}
+
+function formatPercent(value: number): string {
+  return `${(value * 100).toFixed(1)}%`;
+}
+
+function formatSigned(value: number): string {
+  const rounded = Math.abs(value) < 0.05 ? 0 : value;
+  return `${rounded >= 0 ? "+" : ""}${rounded.toFixed(1)}`;
+}
+
+function formatScore(value: number | null): string {
+  return value === null ? "—" : `${value >= 0 ? "+" : ""}${value.toFixed(2)}`;
 }
 
 function formatExpected(value: number): string {
@@ -366,10 +507,14 @@ const STYLES = `
   .status { color: var(--hexkit-muted); font-size: 12px; line-height: 1.45; margin: 5px 0 0; }
   .dice-card, .player-luck-card { border: 1px solid var(--hexkit-border); border-radius: 13px; margin: 0 14px 10px; overflow: hidden; }
   .player-luck-card[hidden] { display: none; }
-  .dice-card-heading { align-items: center; display: flex; justify-content: space-between; padding: 11px 12px 9px; }
+  .dice-card-heading { align-items: center; display: flex; gap: 8px; justify-content: space-between; padding: 11px 12px 9px; }
+  .dice-card-tools { align-items: flex-end; display: flex; flex-direction: column; gap: 7px; }
   .dice-count { display: block; font-size: 13px; }
   .legend { align-items: center; color: var(--hexkit-muted); display: inline-flex; font-size: 9px; gap: 3px; white-space: nowrap; }
   .legend .status-dot { margin-left: 4px; }
+  .view-button { background: var(--hexkit-accent-soft); border: 1px solid transparent; border-radius: 7px; color: var(--hexkit-text); font-size: 10px; font-weight: 700; padding: 5px 7px; }
+  .view-button:hover, .view-button:focus-visible { border-color: var(--hexkit-accent); outline: none; }
+  .dice-explanation { color: var(--hexkit-muted); font-size: 10px; line-height: 1.4; margin: 0; padding: 0 12px 9px; }
   .table-wrap { max-height: 230px; overflow: auto; }
   table { border-collapse: collapse; font-size: 11px; width: 100%; }
   th, td { border-top: 1px solid var(--hexkit-border); padding: 6px 10px; text-align: right; }
@@ -380,10 +525,34 @@ const STYLES = `
   .status-above { background: #42ae72; }
   .status-below { background: #dc5f68; }
   .status-average { background: #e0ae48; }
+  .delta-value { margin-left: 4px; }
   .luck-label { font-size: 10px; font-weight: 700; }
+  .luck-detail { color: var(--hexkit-muted); display: block; font-size: 9px; margin-top: 2px; white-space: nowrap; }
   .luck-above { color: #42ae72; }
   .luck-below { color: #dc5f68; }
   .luck-average, .luck-insufficient { color: #b7831e; }
+  .bar-legend { align-items: center; color: var(--hexkit-muted); display: flex; font-size: 9px; gap: 4px; padding: 0 12px 7px; }
+  .bar-key { border-radius: 2px; display: inline-block; height: 7px; width: 14px; }
+  .bar-key.actual { background: var(--hexkit-accent); margin-left: 2px; }
+  .bar-key.expected { background: var(--hexkit-text); margin-left: 5px; opacity: .65; width: 2px; }
+  .bar-list { display: grid; gap: 5px; padding: 0 12px 11px; }
+  .bar-row { align-items: center; display: grid; gap: 6px; grid-template-columns: 18px minmax(0, 1fr) auto; min-height: 15px; }
+  .bar-sum { font-size: 10px; font-weight: 700; }
+  .bar-track { background: var(--hexkit-surface-strong); border-radius: 4px; height: 9px; min-width: 0; position: relative; }
+  .bar-fill { border-radius: 4px; display: block; height: 100%; min-width: 2px; }
+  .bar-fill.bar-above { background: #42ae72; }
+  .bar-fill.bar-below { background: #dc5f68; }
+  .bar-fill.bar-average, .bar-fill.bar-neutral { background: var(--hexkit-accent); }
+  .expected-marker { background: var(--hexkit-text); border: 1px solid var(--hexkit-bg); border-radius: 1px; height: 13px; position: absolute; top: -2px; transform: translateX(-1px); width: 2px; }
+  .bar-value { color: var(--hexkit-muted); font-size: 9px; min-width: 34px; text-align: right; }
+  .number-list { display: grid; gap: 4px; padding: 0 12px 11px; }
+  .number-row { align-items: center; border-top: 1px solid var(--hexkit-border); display: grid; gap: 6px; grid-template-columns: 18px repeat(4, minmax(0, 1fr)); padding: 5px 0; }
+  .number-sum { font-size: 11px; }
+  .number-row span { display: flex; flex-direction: column; min-width: 0; text-align: right; }
+  .number-row b { font-size: 10px; font-weight: 700; }
+  .number-row small { color: var(--hexkit-muted); font-size: 8px; margin-top: 1px; }
+  .number-status { align-items: flex-end; }
+  .number-status .status-dot { margin-bottom: 2px; }
   .empty-cell { color: var(--hexkit-muted); padding: 12px; text-align: center; }
   .sr-only { clip: rect(0, 0, 0, 0); clip-path: inset(50%); height: 1px; overflow: hidden; position: absolute; white-space: nowrap; width: 1px; }
   .panel-actions { border-top: 1px solid var(--hexkit-border); display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px 14px; }

@@ -7,6 +7,10 @@ export type Settings = {
   fullscreenEnabled: boolean;
   autoRejectTrades: boolean;
   compactMode: boolean;
+  showObservedCounts: boolean;
+  showExpectedCounts: boolean;
+  showDeviation: boolean;
+  showPlayerLuck: boolean;
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -16,6 +20,10 @@ export const DEFAULT_SETTINGS: Settings = {
   fullscreenEnabled: true,
   autoRejectTrades: false,
   compactMode: false,
+  showObservedCounts: true,
+  showExpectedCounts: true,
+  showDeviation: true,
+  showPlayerLuck: true,
 };
 
 const BOOLEAN_KEYS: Array<keyof Settings> = [
@@ -25,6 +33,10 @@ const BOOLEAN_KEYS: Array<keyof Settings> = [
   "fullscreenEnabled",
   "autoRejectTrades",
   "compactMode",
+  "showObservedCounts",
+  "showExpectedCounts",
+  "showDeviation",
+  "showPlayerLuck",
 ];
 
 export function sanitizeSettings(value: unknown): Settings {

@@ -27,8 +27,9 @@ export function calculateSumStats(events: readonly RollEvent[]): SumStat[] {
 
   return DICE_SUMS.map((total, index) => {
     const observed = counts.get(total) ?? 0;
-    const expected = rollCount * (DICE_WAYS[index] / 36);
-    const variance = rollCount * (DICE_WAYS[index] / 36) * (1 - DICE_WAYS[index] / 36);
+    const probability = DICE_WAYS[index] / 36;
+    const expected = rollCount * probability;
+    const variance = rollCount * probability * (1 - probability);
     const deviation = observed - expected;
     const zScore = variance > 0 ? deviation / Math.sqrt(variance) : 0;
 
@@ -36,6 +37,7 @@ export function calculateSumStats(events: readonly RollEvent[]): SumStat[] {
       total,
       observed,
       expected,
+      probability,
       deviation,
       zScore,
       status: classifyStatus(zScore),
@@ -69,6 +71,8 @@ export function calculatePlayerLuck(events: readonly RollEvent[], minimumRolls =
         rolls,
         total,
         expectedTotal,
+        average: total / rolls,
+        deviation: total - expectedTotal,
         zScore,
         status: rolls < minimumRolls || zScore === null ? "insufficient" : classifyStatus(zScore),
       };
