@@ -226,7 +226,7 @@ export class HexKitOverlay {
       <style>${STYLES}</style>
       <div class="root">
         <button class="toggle-button" type="button" aria-expanded="false" aria-label="Open HexKit panel">
-          <img src="${chrome.runtime.getURL('icons/icon-32.png')}" alt="" width="24" height="24" style="display:block;" />
+          <img src="${chrome.runtime.getURL('icons/icon-32.png')}" alt="" width="44" height="44" style="display:block;" />
         </button>
         <section class="panel" hidden aria-label="HexKit panel">
           <header class="panel-header">
@@ -299,8 +299,10 @@ export class HexKitOverlay {
 
 export class IntegratedChatPanel {
   private readonly host: HTMLDivElement;
-  private readonly toggleButton: HTMLButtonElement;
-  private readonly panel: HTMLDivElement;
+  private readonly viewTabs: HTMLDivElement;
+  private readonly chatTab: HTMLButtonElement;
+  private readonly diceTab: HTMLButtonElement;
+  private readonly chatView: HTMLDivElement;
   private readonly diceView: HTMLDivElement;
   private readonly diceViewButton: HTMLButtonElement;
   private readonly diceExplanation: HTMLParagraphElement;
@@ -308,9 +310,13 @@ export class IntegratedChatPanel {
   private readonly status: HTMLParagraphElement;
   private latestStats: DiceStats | null = null;
   private diceViewMode: DiceViewMode = "table";
-  private expanded = true;
+  private currentView: "chat" | "dice" = "chat";
   private chatContainer: HTMLElement | null = null;
   private virtualScroller: HTMLElement | null = null;
+  private virtualContainer: HTMLElement | null = null;
+  private originalChatContent: DocumentFragment | null = null;
+  private chatInputArea: HTMLElement | null = null;
+  private minimized: boolean = false;
 
   constructor(
     private settings: Settings,
@@ -324,33 +330,30 @@ export class IntegratedChatPanel {
     this.host.setAttribute("aria-label", "HexKit for Colonist (Integrated)");
     this.host.innerHTML = this.template();
 
-    this.toggleButton = this.host.querySelector<HTMLButtonElement>(".integrated-toggle")!;
-    this.panel = this.host.querySelector<HTMLDivElement>(".integrated-panel")!;
-    this.diceView = this.host.querySelector<HTMLDivElement>(".integrated-dice-view")!;
-    this.diceViewButton = this.host.querySelector<HTMLButtonElement>(".integrated-dice-view-button")!;
-    this.diceExplanation = this.host.querySelector<HTMLParagraphElement>(".integrated-dice-explanation")!;
-    this.playerLuckContainer = this.host.querySelector<HTMLDivElement>(".integrated-player-luck")!;
-    this.status = this.host.querySelector<HTMLParagraphElement>(".integrated-status")!;
+    this.viewTabs = this.host.querySelector<HTMLDivElement>(".hk-view-tabs")!;
+    this.chatTab = this.host.querySelector<HTMLButtonElement>(".hk-chat-tab")!;
+    this.diceTab = this.host.querySelector<HTMLButtonElement>(".hk-dice-tab")!;
+    this.chatView = this.host.querySelector<HTMLDivElement>(".hk-chat-view")!;
+    this.diceView = this.host.querySelector<HTMLDivElement>(".hk-dice-view")!;
+    this.diceViewButton = this.host.querySelector<HTMLButtonElement>(".hk-dice-view-button")!;
+    this.diceExplanation = this.host.querySelector<HTMLParagraphElement>(".hk-dice-explanation")!;
+    this.playerLuckContainer = this.host.querySelector<HTMLDivElement>(".hk-player-luck")!;
+    this.status = this.host.querySelector<HTMLParagraphElement>(".hk-status")!;
 
-    this.toggleButton.addEventListener("click", () => this.toggleExpanded());
+    this.chatTab.addEventListener("click", () => this.switchView("chat"));
+    this.diceTab.addEventListener("click", () => this.switchView("dice"));
     this.diceViewButton.addEventListener("click", () => this.cycleDiceView());
-    this.host.querySelector<HTMLButtonElement>(".integrated-reset")!.addEventListener("click", () => this.onReset());
-    this.host.querySelector<HTMLButtonElement>(".integrated-finalize")!.addEventListener("click", () => this.onFinalize());
-    this.host.querySelector<HTMLButtonElement>(".integrated-fullscreen")!.addEventListener("click", () => this.onFullscreen());
+    this.host.querySelector<HTMLButtonElement>(".hk-reset")!.addEventListener("click", () => this.onReset());
+    this.host.querySelector<HTMLButtonElement>(".hk-finalize")!.addEventListener("click", () => this.onFinalize());
+    this.host.querySelector<HTMLButtonElement>(".hk-fullscreen")!.addEventListener("click", () => this.onFullscreen());
 
     this.findChatContainer();
     this.update(settings);
-    this.initializePanelState();
+    this.switchView("chat"); // Start with chat view
   }
 
   private findChatContainer(): boolean {
-    const chatElements = document.querySelectorAll('*');
-    for (const el of chatElements) {
-      if (el.className && typeof el.className === 'string' && el.className.toLowerCase().includes('chat')) {
-        console.debug("[HexKit] Found potential chat element:", el.className);
-      }
-    }
-
+    // Find the chat container (outer wrapper with class containing "chatContainer")
     const containerSelectors = [
       '[class*="chatContainer"]',
       '[class*="ChatContainer"]',
@@ -360,27 +363,48 @@ export class IntegratedChatPanel {
 
     for (const selector of containerSelectors) {
       this.chatContainer = document.querySelector<HTMLElement>(selector);
-      if (this.chatContainer) {
-        break;
-      }
+      if (this.chatContainer) break;
     }
 
     if (this.chatContainer) {
+      // Find the virtual container (parent of virtualScroller)
+      const virtualContainerSelectors = [
+        '[class*="virtualContainer"]',
+        '[class*="VirtualContainer"]',
+      ];
+      for (const selector of virtualContainerSelectors) {
+        this.virtualContainer = this.chatContainer.querySelector<HTMLElement>(selector);
+        if (this.virtualContainer) break;
+      }
+
+      // Find the virtual scroller
       const scrollerSelectors = [
         '[class*="virtualScroller"]',
         '[class*="VirtualScroller"]',
         '[class*="virtual-scroller"]',
         '[data-testid*="scroller"]',
       ];
-
       for (const selector of scrollerSelectors) {
         this.virtualScroller = this.chatContainer.querySelector<HTMLElement>(selector);
-        if (this.virtualScroller) {
-          break;
-        }
+        if (this.virtualScroller) break;
       }
 
-      console.debug("[HexKit] Found chat container for integrated panel", this.chatContainer, "virtualScroller:", this.virtualScroller);
+      // Find the chat input area (bottom part with form)
+      const inputSelectors = [
+        '[class*="chatBottomContainer"]',
+        '[class*="ChatBottomContainer"]',
+        '[class*="chat-bottom"]',
+        '[data-testid*="chat-form"]',
+      ];
+      for (const selector of inputSelectors) {
+        this.chatInputArea = this.chatContainer.querySelector<HTMLElement>(selector);
+        if (this.chatInputArea) break;
+      }
+
+      console.debug("[HexKit] Found chat container", this.chatContainer);
+      console.debug("[HexKit] Virtual container:", this.virtualContainer);
+      console.debug("[HexKit] Virtual scroller:", this.virtualScroller);
+      console.debug("[HexKit] Chat input area:", this.chatInputArea);
       return true;
     }
 
@@ -396,23 +420,28 @@ export class IntegratedChatPanel {
 
   mount(): void {
     if (this.host.isConnected) return;
-    // Try to find chat container at mount time (in case it wasn't ready at construction)
     this.ensureChatContainerFound();
-    if (this.chatContainer && this.virtualScroller) {
-      // Insert before the virtual scroller so it appears at the top of chat
-      this.chatContainer.insertBefore(this.host, this.virtualScroller);
-      console.debug("[HexKit] Integrated panel mounted in chat container", this.host);
 
-      // If virtual scroller has 0 height, watch for it to get content
-      const vsStyle = window.getComputedStyle(this.virtualScroller);
-      const vsHeight = parseFloat(vsStyle.height);
-      if (vsHeight === 0) {
-        console.debug("[HexKit] Virtual scroller has 0 height, watching for resize");
-        this.watchVirtualScrollerResize();
+    if (this.virtualScroller && this.virtualContainer) {
+      // Save original chat content
+      this.originalChatContent = document.createDocumentFragment();
+      while (this.virtualScroller.firstChild) {
+        this.originalChatContent.appendChild(this.virtualScroller.firstChild);
       }
+
+      // Clear virtual scroller and insert our host inside it
+      this.virtualScroller.appendChild(this.host);
+      console.debug("[HexKit] Integrated panel mounted inside virtualScroller");
+
+      // Watch for virtual scroller resize
+      this.watchVirtualScrollerResize();
+    } else if (this.chatContainer) {
+      // Fallback: append to chat container
+      this.chatContainer.appendChild(this.host);
+      console.debug("[HexKit] Integrated panel mounted to chat container (fallback)");
     } else {
-      // Fallback: append to body
-      document.body.append(this.host);
+      // Final fallback: body
+      document.body.appendChild(this.host);
       console.debug("[HexKit] Integrated panel mounted to body (chat container not found)");
     }
     this.refreshTheme();
@@ -430,7 +459,6 @@ export class IntegratedChatPanel {
         console.debug("[HexKit] Virtual scroller now has height:", vsHeight);
         this.virtualScrollerResizeObserver?.disconnect();
         this.virtualScrollerResizeObserver = null;
-        // Ensure panel is visible
         this.host.style.display = this.settings.integratedChatPanel ? "block" : "none";
       }
     });
@@ -445,6 +473,12 @@ export class IntegratedChatPanel {
       this.virtualScrollerResizeObserver.disconnect();
       this.virtualScrollerResizeObserver = null;
     }
+    // Restore original chat content if we saved it
+    if (this.originalChatContent && this.virtualScroller) {
+      this.virtualScroller.innerHTML = "";
+      this.virtualScroller.appendChild(this.originalChatContent);
+      console.debug("[HexKit] Restored original chat content");
+    }
     if (this.host.isConnected) {
       this.host.remove();
     }
@@ -454,18 +488,24 @@ export class IntegratedChatPanel {
     const wasEnabled = this.host.style.display !== "none";
     this.settings = settings;
     const nowEnabled = settings.integratedChatPanel;
-    this.host.classList.toggle("integrated", true);
     this.host.style.display = nowEnabled ? "block" : "none";
 
-    // If panel is now enabled but wasn't before, try to find chat container and remount
     if (nowEnabled && !wasEnabled) {
       this.ensureChatContainerFound();
-      if (this.chatContainer && this.virtualScroller && this.host.parentElement !== this.chatContainer) {
-        // Move to chat container
-        this.host.remove();
-        this.chatContainer.insertBefore(this.host, this.virtualScroller);
-        console.debug("[HexKit] Integrated panel moved to chat container on enable");
+      if (this.virtualScroller && this.host.parentElement !== this.virtualScroller) {
+        // Save current content if any
+        if (this.virtualScroller.children.length > 0 && !this.originalChatContent) {
+          this.originalChatContent = document.createDocumentFragment();
+          while (this.virtualScroller.firstChild) {
+            this.originalChatContent.appendChild(this.virtualScroller.firstChild);
+          }
+        }
+        this.virtualScroller.appendChild(this.host);
+        console.debug("[HexKit] Integrated panel moved to virtualScroller on enable");
       }
+    } else if (!nowEnabled && wasEnabled) {
+      // Disable: restore chat
+      this.unmount();
     }
 
     if (this.latestStats) {
@@ -512,6 +552,21 @@ export class IntegratedChatPanel {
     }
   }
 
+  private switchView(view: "chat" | "dice"): void {
+    this.currentView = view;
+    this.chatTab.classList.toggle("active", view === "chat");
+    this.diceTab.classList.toggle("active", view === "dice");
+    this.chatTab.setAttribute("aria-selected", view === "chat" ? "true" : "false");
+    this.diceTab.setAttribute("aria-selected", view === "dice" ? "true" : "false");
+    this.chatView.style.display = view === "chat" ? "block" : "none";
+    this.diceView.style.display = view === "dice" ? "block" : "none";
+
+    // When switching to dice view, ensure stats are rendered
+    if (view === "dice" && this.latestStats) {
+      this.renderDiceStats(this.latestStats);
+    }
+  }
+
   setPlayerLuck(players: PlayerLuck[], finalized = true): void {
     this.playerLuckContainer.hidden = !finalized || !this.settings.endGameLuckEnabled || !this.settings.showPlayerLuck;
     this.playerLuckContainer.innerHTML = players.length === 0
@@ -527,7 +582,7 @@ export class IntegratedChatPanel {
   }
 
   setFullscreenState(active: boolean): void {
-    const btn = this.host.querySelector<HTMLButtonElement>(".integrated-fullscreen");
+    const btn = this.host.querySelector<HTMLButtonElement>(".hk-fullscreen");
     if (btn) {
       btn.textContent = active ? "Exit Fullscreen" : "Fullscreen";
       btn.setAttribute("aria-pressed", String(active));
@@ -546,105 +601,311 @@ export class IntegratedChatPanel {
     this.host.dataset.theme = isDark ? "dark" : "light";
   }
 
-  private toggleExpanded(): void {
-    this.expanded = !this.expanded;
-    this.panel.style.display = this.expanded ? "flex" : "none";
-    this.toggleButton.setAttribute("aria-expanded", String(this.expanded));
-    const chevron = this.toggleButton.querySelector(".integrated-chevron");
-    if (chevron) {
-      chevron.textContent = this.expanded ? "▲" : "▼";
-    }
-  }
-
-  // Initialize panel state after DOM is ready
-  private initializePanelState(): void {
-    this.panel.style.display = this.expanded ? "flex" : "none";
-    this.toggleButton.setAttribute("aria-expanded", String(this.expanded));
-    const chevron = this.toggleButton.querySelector(".integrated-chevron");
-    if (chevron) {
-      chevron.textContent = this.expanded ? "▲" : "▼";
-    }
-  }
-
   private template(): string {
     const iconUrl = chrome.runtime.getURL('icons/icon-32.png');
     return `
       <style>${INTEGRATED_STYLES}</style>
-      <div class="integrated-root">
-        <button class="integrated-toggle" type="button" aria-expanded="true" aria-label="Toggle HexKit panel">
-          <img src="${iconUrl}" alt="" width="20" height="20" style="display:block;margin-right:8px;" />
-          <span>HexKit</span>
-          <span class="integrated-chevron">▲</span>
-        </button>
-        <section class="integrated-panel" aria-label="HexKit integrated panel">
-          <header class="integrated-header">
-            <span class="integrated-title">HexKit</span>
+      <div class="hk-root">
+        <div class="hk-view-tabs" role="tablist">
+          <button class="hk-chat-tab" role="tab" aria-selected="true" type="button">💬 Chat</button>
+          <button class="hk-dice-tab" role="tab" aria-selected="false" type="button">🎲 Dice</button>
+        </div>
+
+        <div class="hk-chat-view" role="tabpanel">
+          <!-- Original chat content will be restored here when on chat tab -->
+        </div>
+
+        <div class="hk-dice-view" role="tabpanel" style="display: none;">
+          <header class="hk-dice-header">
+            <span>Dice Statistics</span>
+            <button class="hk-dice-view-button" type="button" title="Cycle dice view">View: table</button>
           </header>
-          <div class="integrated-dice-section">
-            <div class="integrated-dice-header">
-              <span>Dice Statistics</span>
-              <button class="integrated-dice-view-button" type="button" title="Cycle dice view">View: table</button>
-            </div>
-            <p class="integrated-dice-explanation">Now = observed count across all tracked players. Expected = total tracked rolls × the standard 2d6 chance for that sum.</p>
-            <div class="integrated-dice-view"></div>
+          <p class="hk-dice-explanation">Now = observed count across all tracked players. Expected = total tracked rolls × the standard 2d6 chance for that sum.</p>
+          <div class="hk-dice-view-inner"></div>
+
+          <div class="hk-player-luck" hidden>
+            <div class="hk-section-header">End-Game Luck</div>
+            <div class="hk-player-luck-body"></div>
           </div>
-          <div class="integrated-player-luck" hidden>
-            <div class="integrated-section-header">End-Game Luck</div>
-            <div class="integrated-player-luck-body"></div>
+
+          <div class="hk-actions">
+            <button class="hk-action hk-fullscreen" type="button" aria-pressed="false">Fullscreen</button>
+            <button class="hk-action hk-finalize" type="button">Finalize Game</button>
+            <button class="hk-action hk-reset" type="button">Reset Data</button>
           </div>
-          <div class="integrated-actions">
-            <button class="integrated-action integrated-fullscreen" type="button" aria-pressed="false">Fullscreen</button>
-            <button class="integrated-action integrated-finalize" type="button">Finalize Game</button>
-            <button class="integrated-action integrated-reset" type="button">Reset Data</button>
-          </div>
-          <p class="integrated-status">Ready</p>
-        </section>
+          <p class="hk-status">Ready</p>
+        </div>
       </div>
     `;
   }
 }
 
 const INTEGRATED_STYLES = `
-  .integrated-root {
+  .hk-root {
     font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     font-size: 13px;
-    border-radius: 8px;
     background: var(--colonist-bg);
-    border: 1px solid var(--colonist-border);
-    overflow: hidden;
-    margin-bottom: 8px;
-  }
-
-  .integrated-toggle {
-    width: 100%;
-    padding: 10px 12px;
-    background: var(--colonist-beige);
-    border: none;
-    border-bottom: 1px solid var(--colonist-border);
     color: var(--colonist-text);
-    font-weight: 700;
-    font-size: 12px;
-    text-align: left;
-    cursor: pointer;
+    border-radius: 0;
     display: flex;
-    justify-content: space-between;
+    flex-direction: column;
+    height: 100%;
+    min-height: 300px;
+  }
+
+  .hk-view-tabs {
+    display: flex;
+    background: var(--colonist-beige);
+    border-bottom: 1px solid var(--colonist-border);
+    padding: 4px;
+    gap: 4px;
+  }
+
+  .hk-chat-tab,
+  .hk-dice-tab {
+    flex: 1;
+    padding: 10px 12px;
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    color: var(--colonist-muted);
+    font-weight: 600;
+    font-size: 13px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    display: flex;
     align-items: center;
+    justify-content: center;
+    gap: 6px;
   }
 
-  .integrated-toggle:hover {
+  .hk-chat-tab:hover,
+  .hk-dice-tab:hover {
     background: var(--colonist-beige-dark);
+    color: var(--colonist-text);
   }
 
-  .integrated-panel {
+  .hk-chat-tab.active,
+  .hk-dice-tab.active {
+    background: var(--colonist-bg);
+    color: var(--colonist-accent);
+    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+  }
+
+  .hk-chat-view,
+  .hk-dice-view {
+    flex: 1;
+    overflow: auto;
     padding: 12px;
     display: flex;
     flex-direction: column;
     gap: 12px;
+    min-height: 250px;
   }
 
-  .integrated-header {
+  .hk-dice-header {
     display: flex;
     justify-content: space-between;
+    align-items: center;
+    font-weight: 700;
+    font-size: 12px;
+    color: var(--colonist-muted);
+  }
+
+  .hk-dice-view-button {
+    background: var(--colonist-accent-soft);
+    border: 1px solid transparent;
+    border-radius: 6px;
+    color: var(--colonist-text);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 4px 8px;
+    cursor: pointer;
+  }
+
+  .hk-dice-view-button:hover {
+    border-color: var(--colonist-accent);
+  }
+
+  .hk-dice-explanation {
+    font-size: 10px;
+    color: var(--colonist-muted);
+    line-height: 1.4;
+    margin: 0;
+  }
+
+  .hk-dice-view-inner {
+    flex: 1;
+    max-height: 250px;
+    overflow: auto;
+  }
+
+  .hk-section-header {
+    font-weight: 700;
+    font-size: 12px;
+    color: var(--colonist-muted);
+    margin-bottom: 8px;
+  }
+
+  .hk-player-luck-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 200px;
+    overflow: auto;
+  }
+
+  .luck-row {
+    display: grid;
+    grid-template-columns: 1fr auto auto auto;
+    gap: 8px;
+    padding: 8px;
+    background: var(--colonist-surface);
+    border-radius: 6px;
+    font-size: 11px;
+    align-items: center;
+  }
+
+  .luck-row strong {
+    color: var(--colonist-text);
+  }
+
+  .luck-row span {
+    color: var(--colonist-muted);
+  }
+
+  .luck-detail {
+    font-size: 9px;
+    white-space: nowrap;
+  }
+
+  .luck-label {
+    font-weight: 700;
+    font-size: 10px;
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+
+  .luck-above { background: var(--colonist-green); color: white; }
+  .luck-below { background: var(--colonist-red); color: white; }
+  .luck-average, .luck-insufficient { background: var(--colonist-accent); color: white; }
+
+  .hk-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--colonist-border);
+  }
+
+  .hk-action {
+    flex: 1;
+    min-width: 80px;
+    padding: 8px 10px;
+    background: transparent;
+    border: 1px solid var(--colonist-border);
+    border-radius: 6px;
+    color: var(--colonist-muted);
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .hk-action:hover {
+    background: var(--colonist-surface);
+    color: var(--colonist-text);
+    border-color: var(--colonist-accent);
+  }
+
+  .hk-status {
+    font-size: 11px;
+    color: var(--colonist-muted);
+    margin: 0;
+    padding-top: 8px;
+    border-top: 1px solid var(--colonist-border);
+  }
+
+  .empty-cell {
+    color: var(--colonist-muted);
+    padding: 12px;
+    text-align: center;
+    font-size: 11px;
+  }
+
+  /* Table styles for integrated panel */
+  .hk-dice-view-inner .table-wrap {
+    max-height: 250px;
+    overflow: auto;
+  }
+
+  .hk-dice-view-inner table {
+    border-collapse: collapse;
+    font-size: 11px;
+    width: 100%;
+  }
+
+  .hk-dice-view-inner th,
+  .hk-dice-view-inner td {
+    border-top: 1px solid var(--colonist-border);
+    padding: 6px 10px;
+    text-align: right;
+  }
+
+  .hk-dice-view-inner th:first-child,
+  .hk-dice-view-inner td:first-child {
+    text-align: left;
+  }
+
+  .hk-dice-view-inner thead th {
+    color: var(--colonist-muted);
+    font-size: 9px;
+    font-weight: 700;
+  }
+
+  .hk-dice-view-inner tbody th {
+    font-weight: 700;
+    color: var(--colonist-text);
+  }
+
+  .status-dot {
+    background: var(--colonist-muted);
+    border-radius: 50%;
+    display: inline-block;
+    height: 7px;
+    vertical-align: middle;
+    width: 7px;
+  }
+
+  .status-above { background: var(--colonist-green); }
+  .status-below { background: var(--colonist-red); }
+  .status-average { background: var(--colonist-accent); }
+
+  .delta-value { margin-left: 4px; }
+
+  /* Bar view styles */
+  .bar-legend { align-items: center; color: var(--colonist-muted); display: flex; font-size: 9px; gap: 4px; padding: 0 0 7px; }
+  .bar-key { border-radius: 2px; display: inline-block; height: 7px; width: 14px; }
+  .bar-key.actual { background: var(--colonist-accent); margin-left: 2px; }
+  .bar-key.expected { background: var(--colonist-text); margin-left: 5px; opacity: .65; width: 2px; }
+  .bar-list { display: grid; gap: 5px; padding: 0 0 11px; }
+  .bar-row { align-items: center; display: grid; gap: 6px; grid-template-columns: 18px minmax(0, 1fr) auto; min-height: 15px; }
+  .bar-sum { font-size: 10px; font-weight: 700; }
+  .bar-track { background: var(--colonist-surface-strong); border-radius: 4px; height: 9px; min-width: 0; position: relative; }
+  .bar-fill { border-radius: 4px; display: block; height: 100%; min-width: 2px; }
+  .bar-fill.bar-above { background: var(--colonist-green); }
+  .bar-fill.bar-below { background: var(--colonist-red); }
+  .bar-fill.bar-average, .bar-fill.bar-neutral { background: var(--colonist-accent); }
+  .expected-marker { background: var(--colonist-text); border: 1px solid var(--colonist-bg); border-radius: 1px; height: 13px; position: absolute; top: -2px; transform: translateX(-1px); width: 2px; }
+  .bar-value { color: var(--colonist-muted); font-size: 9px; min-width: 34px; text-align: right; }
+
+  /* Number view styles */
+  .number-list { display: grid; gap: 4px; padding: 0 0 11px; }
+  .number-row { align-items: center; border-top: 1px solid var(--colonist-border); display: grid; gap: 6px; grid-template-columns: 18px repeat(4, minmax(0, 1fr)); padding: 5px 0; }
+  .number-sum { font-size: 11px; }
+  .number-row span { display: flex; flex-direction: column; min-width: 0; text-align: right; }
+  .number-row b { font-size: 10px; font-weight: 700; }
+  .number-row small { color: var(--colonist-muted); font-size: 8px; margin-top: 1px; }
+  .number-status { align-items: flex-end; }
+  .number-status .status-dot { margin-bottom: 2px; }
     align-items: center;
     padding-bottom: 8px;
     border-bottom: 1px solid var(--colonist-border);
@@ -1103,19 +1364,19 @@ const STYLES = `
     align-items: center;
     background: transparent;
     border: 0;
-    border-radius: 10px;
+    border-radius: 14px;
     box-shadow: var(--hexkit-shadow);
     display: flex;
-    height: 38px;
+    height: 56px;
     justify-content: center;
-    width: 38px;
-    padding: 4px;
+    width: 56px;
+    padding: 6px;
   }
 
   .toggle-button img {
     width: 100%;
     height: 100%;
-    border-radius: 8px;
+    border-radius: 10px;
     object-fit: cover;
   }
 
