@@ -3,9 +3,18 @@ import type { Settings } from "../../shared/settings";
 
 export type SettingsPatchHandler = (patch: Partial<Settings>) => void | Promise<void>;
 export type OverlayActionHandler = () => void;
-export type DiceViewMode = "table" | "bars" | "numbers";
+export type DiceViewMode = "table" | "bars" | "numbers" | "bell";
 
-const DICE_VIEW_MODES: DiceViewMode[] = ["table", "bars", "numbers"];
+const DICE_VIEW_MODES: DiceViewMode[] = ["table", "bars", "numbers", "bell"];
+
+const COLONIST_CHAT_SELECTORS = {
+  container: ['[class*="chatContainer"]', '[class*="ChatContainer"]', '[class*="chat-container"]', '[data-testid*="chat"]'],
+  virtualContainer: ['[class*="virtualContainer"]', '[class*="VirtualContainer"]'],
+  virtualScroller: ['[class*="virtualScroller"]', '[class*="VirtualScroller"]', '[class*="virtual-scroller"]', '[data-testid*="scroller"]'],
+  chatBottomContainer: ['[class*="chatBottomContainer"]', '[class*="ChatBottomContainer"]', '[class*="chat-bottom"]', '[data-testid*="chat-form"]'],
+  minimizeButton: ['[class*="chatMinimizeButton"]', '[class*="ChatMinimizeButton"]', '[class*="chat-minimize"]'],
+  maximizedClass: "maximized",
+} as const;
 
 const FEATURE_LABELS: Array<{ key: keyof Settings; label: string; description: string }> = [
   { key: "diceTrackingEnabled", label: "Dice statistics", description: "Track visible game rolls and compare them with the 2d6 distribution." },
@@ -132,7 +141,7 @@ export class HexKitOverlay {
     const { showObservedCounts, showExpectedCounts, showDeviation } = this.settings;
     this.diceCount.textContent = `${stats.rollCount} tracked ${stats.rollCount === 1 ? "roll" : "rolls"}`;
     this.diceViewButton.textContent = `View: ${viewLabel(this.diceViewMode)}`;
-    this.diceViewButton.title = "Cycle dice view: table, bars, or compact numbers";
+    this.diceViewButton.title = "Cycle dice view: table, bars, numbers, or bell curve";
     this.diceExplanation.textContent = explanationText(showObservedCounts, showExpectedCounts, showDeviation);
 
     if (!showObservedCounts && !showExpectedCounts && !showDeviation) {
@@ -144,6 +153,8 @@ export class HexKitOverlay {
       this.diceView.innerHTML = renderBarView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
     } else if (this.diceViewMode === "numbers") {
       this.diceView.innerHTML = renderNumberView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+    } else if (this.diceViewMode === "bell") {
+      this.diceView.innerHTML = renderBellCurveView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
     } else {
       this.diceView.innerHTML = renderTableView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
     }
@@ -317,6 +328,7 @@ export class IntegratedChatPanel {
   private originalChatContent: DocumentFragment | null = null;
   private chatInputArea: HTMLElement | null = null;
   private minimized: boolean = false;
+  private chatMinimizeObserver: MutationObserver | null = null;
 
   constructor(
     private settings: Settings,
@@ -345,7 +357,7 @@ export class IntegratedChatPanel {
     this.diceViewButton.addEventListener("click", () => this.cycleDiceView());
     this.host.querySelector<HTMLButtonElement>(".hk-reset")!.addEventListener("click", () => this.onReset());
     this.host.querySelector<HTMLButtonElement>(".hk-finalize")!.addEventListener("click", () => this.onFinalize());
-    this.host.querySelector<HTMLButtonElement>(".hk-fullscreen")!.addEventListener("click", () => this.onFullscreen());
+    // No fullscreen button in integrated panel - only in floating HK panel
 
     this.findChatContainer();
     this.update(settings);
@@ -354,52 +366,32 @@ export class IntegratedChatPanel {
 
   private findChatContainer(): boolean {
     // Find the chat container (outer wrapper with class containing "chatContainer")
-    const containerSelectors = [
-      '[class*="chatContainer"]',
-      '[class*="ChatContainer"]',
-      '[class*="chat-container"]',
-      '[data-testid*="chat"]',
-    ];
-
-    for (const selector of containerSelectors) {
+    for (const selector of COLONIST_CHAT_SELECTORS.container) {
       this.chatContainer = document.querySelector<HTMLElement>(selector);
       if (this.chatContainer) break;
     }
 
     if (this.chatContainer) {
       // Find the virtual container (parent of virtualScroller)
-      const virtualContainerSelectors = [
-        '[class*="virtualContainer"]',
-        '[class*="VirtualContainer"]',
-      ];
-      for (const selector of virtualContainerSelectors) {
+      for (const selector of COLONIST_CHAT_SELECTORS.virtualContainer) {
         this.virtualContainer = this.chatContainer.querySelector<HTMLElement>(selector);
         if (this.virtualContainer) break;
       }
 
       // Find the virtual scroller
-      const scrollerSelectors = [
-        '[class*="virtualScroller"]',
-        '[class*="VirtualScroller"]',
-        '[class*="virtual-scroller"]',
-        '[data-testid*="scroller"]',
-      ];
-      for (const selector of scrollerSelectors) {
+      for (const selector of COLONIST_CHAT_SELECTORS.virtualScroller) {
         this.virtualScroller = this.chatContainer.querySelector<HTMLElement>(selector);
         if (this.virtualScroller) break;
       }
 
       // Find the chat input area (bottom part with form)
-      const inputSelectors = [
-        '[class*="chatBottomContainer"]',
-        '[class*="ChatBottomContainer"]',
-        '[class*="chat-bottom"]',
-        '[data-testid*="chat-form"]',
-      ];
-      for (const selector of inputSelectors) {
+      for (const selector of COLONIST_CHAT_SELECTORS.chatBottomContainer) {
         this.chatInputArea = this.chatContainer.querySelector<HTMLElement>(selector);
         if (this.chatInputArea) break;
       }
+
+      // Watch for chat minimize/maximize
+      this.watchChatMinimize();
 
       console.debug("[HexKit] Found chat container", this.chatContainer);
       console.debug("[HexKit] Virtual container:", this.virtualContainer);
@@ -410,6 +402,37 @@ export class IntegratedChatPanel {
 
     console.debug("[HexKit] Chat container not found yet");
     return false;
+  }
+
+  private watchChatMinimize(): void {
+    if (this.chatMinimizeObserver) {
+      this.chatMinimizeObserver.disconnect();
+    }
+    if (!this.chatContainer) return;
+
+    this.chatMinimizeObserver = new MutationObserver(() => {
+      if (!this.chatContainer) return;
+      const isMinimized = this.chatContainer.classList.contains(COLONIST_CHAT_SELECTORS.maximizedClass) === false;
+
+      if (isMinimized && !this.minimized) {
+        // Chat was minimized - save our host reference and hide it
+        this.minimized = true;
+        console.debug("[HexKit] Chat minimized, preserving integrated panel");
+      } else if (!isMinimized && this.minimized) {
+        // Chat was maximized - ensure our panel is still mounted
+        this.minimized = false;
+        console.debug("[HexKit] Chat maximized, checking panel mount");
+        if (this.host.isConnected && this.virtualScroller && this.host.parentElement !== this.virtualScroller) {
+          this.virtualScroller.appendChild(this.host);
+          console.debug("[HexKit] Re-mounted panel to virtualScroller after maximize");
+        }
+      }
+    });
+
+    this.chatMinimizeObserver.observe(this.chatContainer, {
+      attributes: true,
+      attributeFilter: ["class"]
+    });
   }
 
   private ensureChatContainerFound(): void {
@@ -473,6 +496,10 @@ export class IntegratedChatPanel {
       this.virtualScrollerResizeObserver.disconnect();
       this.virtualScrollerResizeObserver = null;
     }
+    if (this.chatMinimizeObserver) {
+      this.chatMinimizeObserver.disconnect();
+      this.chatMinimizeObserver = null;
+    }
     // Restore original chat content if we saved it
     if (this.originalChatContent && this.virtualScroller) {
       this.virtualScroller.innerHTML = "";
@@ -525,7 +552,7 @@ export class IntegratedChatPanel {
   private renderDiceStats(stats: DiceStats): void {
     const { showObservedCounts, showExpectedCounts, showDeviation } = this.settings;
     this.diceViewButton.textContent = `View: ${viewLabel(this.diceViewMode)}`;
-    this.diceViewButton.title = "Cycle dice view: table, bars, or compact numbers";
+    this.diceViewButton.title = "Cycle dice view: table, bars, numbers, or bell curve";
     this.diceExplanation.textContent = explanationText(showObservedCounts, showExpectedCounts, showDeviation);
 
     if (!showObservedCounts && !showExpectedCounts && !showDeviation) {
@@ -537,6 +564,8 @@ export class IntegratedChatPanel {
       this.diceView.innerHTML = renderBarView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
     } else if (this.diceViewMode === "numbers") {
       this.diceView.innerHTML = renderNumberView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+    } else if (this.diceViewMode === "bell") {
+      this.diceView.innerHTML = renderBellCurveView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
     } else {
       this.diceView.innerHTML = renderTableView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
     }
@@ -561,9 +590,45 @@ export class IntegratedChatPanel {
     this.chatView.style.display = view === "chat" ? "block" : "none";
     this.diceView.style.display = view === "dice" ? "block" : "none";
 
-    // When switching to dice view, ensure stats are rendered
-    if (view === "dice" && this.latestStats) {
-      this.renderDiceStats(this.latestStats);
+    if (view === "chat") {
+      // Restore original chat content to the Colonist virtual scroller when switching to chat tab
+      if (this.originalChatContent && this.virtualScroller) {
+        this.virtualScroller.innerHTML = "";
+        this.virtualScroller.appendChild(this.originalChatContent.cloneNode(true));
+        console.debug("[HexKit] Restored original chat to virtualScroller");
+      }
+      // Also restore chat input area if it was moved
+      if (this.chatInputArea && this.virtualContainer && !this.virtualContainer.contains(this.chatInputArea)) {
+        this.virtualContainer.appendChild(this.chatInputArea);
+      }
+    } else if (view === "dice") {
+      // When switching to dice view, move chat content out and mount our panel
+      if (this.virtualScroller && this.virtualContainer) {
+        // Save any new chat messages that appeared while in dice view
+        if (this.virtualScroller.children.length > 0 && this.host !== this.virtualScroller.firstChild) {
+          // Only save if there's new content that's not our panel
+          const hasNewMessages = Array.from(this.virtualScroller.children).some(
+            child => child !== this.host
+          );
+          if (hasNewMessages) {
+            this.originalChatContent = document.createDocumentFragment();
+            while (this.virtualScroller.firstChild) {
+              if (this.virtualScroller.firstChild !== this.host) {
+                this.originalChatContent.appendChild(this.virtualScroller.firstChild);
+              } else {
+                break;
+              }
+            }
+          }
+        }
+        // Ensure our panel is the only thing in virtualScroller
+        this.virtualScroller.innerHTML = "";
+        this.virtualScroller.appendChild(this.host);
+      }
+      // Ensure stats are rendered
+      if (this.latestStats) {
+        this.renderDiceStats(this.latestStats);
+      }
     }
   }
 
@@ -582,11 +647,7 @@ export class IntegratedChatPanel {
   }
 
   setFullscreenState(active: boolean): void {
-    const btn = this.host.querySelector<HTMLButtonElement>(".hk-fullscreen");
-    if (btn) {
-      btn.textContent = active ? "Exit Fullscreen" : "Fullscreen";
-      btn.setAttribute("aria-pressed", String(active));
-    }
+    // No fullscreen button in integrated panel
   }
 
   refreshTheme(): void {
@@ -602,7 +663,6 @@ export class IntegratedChatPanel {
   }
 
   private template(): string {
-    const iconUrl = chrome.runtime.getURL('icons/icon-32.png');
     return `
       <style>${INTEGRATED_STYLES}</style>
       <div class="hk-root">
@@ -612,7 +672,8 @@ export class IntegratedChatPanel {
         </div>
 
         <div class="hk-chat-view" role="tabpanel">
-          <!-- Original chat content will be restored here when on chat tab -->
+          <!-- Original chat content is restored to Colonist's virtual scroller when on chat tab -->
+          <p class="empty-cell" style="text-align: center; padding: 20px;">Click to view chat messages</p>
         </div>
 
         <div class="hk-dice-view" role="tabpanel" style="display: none;">
@@ -629,7 +690,6 @@ export class IntegratedChatPanel {
           </div>
 
           <div class="hk-actions">
-            <button class="hk-action hk-fullscreen" type="button" aria-pressed="false">Fullscreen</button>
             <button class="hk-action hk-finalize" type="button">Finalize Game</button>
             <button class="hk-action hk-reset" type="button">Reset Data</button>
           </div>
@@ -906,10 +966,26 @@ const INTEGRATED_STYLES = `
   .number-row small { color: var(--colonist-muted); font-size: 8px; margin-top: 1px; }
   .number-status { align-items: flex-end; }
   .number-status .status-dot { margin-bottom: 2px; }
-    align-items: center;
-    padding-bottom: 8px;
-    border-bottom: 1px solid var(--colonist-border);
-  }
+
+  /* Bell curve (horizontal) styles */
+  .bell-curve-container { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+  .bell-legend { display: flex; flex-wrap: wrap; gap: 12px; padding: 4px 0; font-size: 10px; color: var(--colonist-muted); }
+  .bell-legend-item { display: flex; align-items: center; gap: 4px; }
+  .bell-legend-color { width: 14px; height: 8px; border-radius: 2px; }
+  .bell-legend-color.observed { background: var(--colonist-accent); }
+  .bell-legend-color.expected { background: var(--colonist-text); opacity: 0.65; }
+  .bell-legend-color.above { background: var(--colonist-green); }
+  .bell-legend-color.average { background: var(--colonist-accent); }
+  .bell-legend-color.below { background: var(--colonist-red); }
+  .bell-bars { display: flex; flex-direction: column; gap: 4px; }
+  .bell-bar { display: flex; align-items: center; gap: 8px; height: 28px; }
+  .bell-label { font-weight: 700; font-size: 11px; color: var(--colonist-text); width: 28px; text-align: right; flex-shrink: 0; }
+  .bell-track { flex: 1; height: 100%; background: var(--colonist-surface-strong); border-radius: 4px; position: relative; overflow: hidden; min-width: 0; }
+  .bell-fill-observed { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; opacity: 0.85; }
+  .bell-fill-observed.status-above { background: var(--colonist-green); }
+  .bell-fill-observed.status-below { background: var(--colonist-red); }
+  .bell-fill-observed.status-average, .bell-fill-observed.status-neutral { background: var(--colonist-accent); }
+  .bell-fill-expected { position: absolute; left: 0; top: 50%; transform: translateY(-50%); height: 60%; border: 1px dashed var(--colonist-text); border-radius: 2px; opacity: 0.7; pointer-events: none; }
 
   .integrated-title {
     font-weight: 800;
@@ -1194,8 +1270,47 @@ function renderNumberView(
   return `<div class=\"number-list\">${rows}</div>`;
 }
 
+function renderBellCurveView(
+  sums: DiceStats["sums"],
+  showObserved: boolean,
+  showExpected: boolean,
+  showDeviation: boolean,
+): string {
+  const maxObserved = showObserved ? Math.max(1, ...sums.map(s => s.observed)) : 0;
+  const maxExpected = showExpected ? Math.max(1, ...sums.map(s => s.expected)) : 0;
+  const maxValue = Math.max(maxObserved, maxExpected);
+
+  const bars = sums.map((stat) => {
+    const observedPct = showObserved && maxValue > 0 ? (stat.observed / maxValue) * 100 : 0;
+    const expectedPct = showExpected && maxValue > 0 ? (stat.expected / maxValue) * 100 : 0;
+    const status = showDeviation ? stat.status : "neutral";
+    const label = `${stat.total}: ${showObserved ? `${stat.observed} now` : ""}${showObserved && showExpected ? ", " : ""}${showExpected ? `${formatExpected(stat.expected)} expected` : ""}${showDeviation ? `, ${statusLabel(stat.status)}` : ""}`;
+    return `<div class=\"bell-bar\" role=\"listitem\" title=\"${label}\" style=\"--observed: ${observedPct.toFixed(2)}%; --expected: ${expectedPct.toFixed(2)}%;\">
+      <span class=\"bell-label\">${stat.total}</span>
+      <div class=\"bell-track\">
+        ${showObserved ? `<span class=\"bell-fill-observed status-${status}\" style=\"width: var(--observed);\"></span>` : ""}
+        ${showExpected ? `<span class=\"bell-fill-expected\" style=\"width: var(--expected);\"></span>` : ""}
+      </div>
+    </div>`;
+  }).join("");
+
+  const legendParts = [];
+  if (showObserved) legendParts.push(`<span class=\"bell-legend-item\"><span class=\"bell-legend-color observed\"></span> Observed</span>`);
+  if (showExpected) legendParts.push(`<span class=\"bell-legend-item\"><span class=\"bell-legend-color expected\"></span> Expected</span>`);
+  if (showDeviation) {
+    legendParts.push(`<span class=\"bell-legend-item\"><span class=\"bell-legend-color above\"></span> Above</span>`);
+    legendParts.push(`<span class=\"bell-legend-item\"><span class=\"bell-legend-color average\"></span> Average</span>`);
+    legendParts.push(`<span class=\"bell-legend-item\"><span class=\"bell-legend-color below\"></span> Below</span>`);
+  }
+
+  return `<div class=\"bell-curve-container\">
+    <div class=\"bell-legend\">${legendParts.join("")}</div>
+    <div class=\"bell-bars\" role=\"list\">${bars}</div>
+  </div>`;
+}
+
 function viewLabel(mode: DiceViewMode): string {
-  return mode === "bars" ? "bars" : mode === "numbers" ? "numbers" : "table";
+  return mode === "bars" ? "bars" : mode === "numbers" ? "numbers" : mode === "bell" ? "bell curve" : "table";
 }
 
 function explanationText(showObserved: boolean, showExpected: boolean, showDeviation: boolean): string {

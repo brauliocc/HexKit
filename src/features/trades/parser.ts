@@ -70,15 +70,16 @@ function parseOfferedFromDOM(tradeElement: HTMLElement): ResourceMap {
 
 function parseCardStack(container: HTMLElement): ResourceMap {
   const result: ResourceMap = {};
-  const cards = container.querySelectorAll<HTMLElement>("[data-card-enum]");
+  const cards = Array.from(container.querySelectorAll<HTMLElement>("[data-card-enum]"));
 
   for (const card of cards) {
     const enumValue = card.dataset.cardEnum;
+    if (!enumValue) continue;
     const resource = CARD_ENUM_TO_RESOURCE[enumValue];
     if (!resource) continue;
 
     // Find count badge
-    const countBadge = card.querySelector<HTMLElement>("[class*='countBadge' i] .count, [class*='count' i]");
+    const countBadge = card.querySelector("[class*='countBadge' i] .count, [class*='count' i]") as HTMLElement | null;
     let quantity = 1;
     if (countBadge) {
       const parsed = Number(countBadge.textContent?.trim());
@@ -97,14 +98,15 @@ function parseInventoryFromDOM(doc: Document): ResourceMap | null {
   if (!inventoryRoot) return null;
 
   const result: ResourceMap = {};
-  const cards = inventoryRoot.querySelectorAll<HTMLElement>("[data-card-enum]");
+  const cards = Array.from(inventoryRoot.querySelectorAll<HTMLElement>("[data-card-enum]"));
 
   for (const card of cards) {
     const enumValue = card.dataset.cardEnum;
+    if (!enumValue) continue;
     const resource = CARD_ENUM_TO_RESOURCE[enumValue];
     if (!resource) continue;
 
-    const countBadge = card.querySelector<HTMLElement>("[class*='countBadge' i] .count, [class*='count' i]");
+    const countBadge = card.querySelector("[class*='countBadge' i] .count, [class*='count' i]") as HTMLElement | null;
     let quantity = 1;
     if (countBadge) {
       const parsed = Number(countBadge.textContent?.trim());
