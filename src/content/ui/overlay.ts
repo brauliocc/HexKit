@@ -56,6 +56,7 @@ export class HexKitOverlay {
   private settingsOpen = false;
   private colonistFullscreenObserver: MutationObserver | null = null;
   private colonistFullscreenButton: HTMLButtonElement | null = null;
+  private colonistFullscreenHandler: ((e: MouseEvent) => void) | null = null;
 
   constructor(
     private settings: Settings,
@@ -136,15 +137,20 @@ export class HexKitOverlay {
   }
 
   private maybeOverrideColonistFullscreen(): void {
+    // Clean up any existing override
+    if (this.colonistFullscreenButton && this.colonistFullscreenHandler) {
+      this.colonistFullscreenButton.removeEventListener("click", this.colonistFullscreenHandler);
+      this.colonistFullscreenHandler = null;
+      this.colonistFullscreenButton.style.display = "";
+    }
+    if (this.colonistFullscreenObserver) {
+      this.colonistFullscreenObserver.disconnect();
+      this.colonistFullscreenObserver = null;
+    }
+
+    // Only override if setting is enabled
     if (!this.settings.overrideFullscreenButton) {
-      if (this.colonistFullscreenObserver) {
-        this.colonistFullscreenObserver.disconnect();
-        this.colonistFullscreenObserver = null;
-      }
-      if (this.colonistFullscreenButton) {
-        this.colonistFullscreenButton.style.display = "";
-        this.colonistFullscreenButton = null;
-      }
+      this.colonistFullscreenButton = null;
       return;
     }
 
@@ -161,11 +167,12 @@ export class HexKitOverlay {
     if (this.colonistFullscreenButton) {
       // Hide Colonist's button and add click handler for native fullscreen
       this.colonistFullscreenButton.style.display = "none";
-      this.colonistFullscreenButton.addEventListener("click", (e) => {
+      this.colonistFullscreenHandler = (e) => {
         e.preventDefault();
         e.stopPropagation();
         void this.onFullscreen();
-      }, { once: true });
+      };
+      this.colonistFullscreenButton.addEventListener("click", this.colonistFullscreenHandler);
       console.debug("[HexKit] Overrode Colonist fullscreen button");
     } else {
       // Watch for it to appear
@@ -521,7 +528,10 @@ export class IntegratedChatPanel {
       this.originalVirtualContainerDisplay = this.virtualContainer.style.display || "";
       this.originalChatBottomDisplay = this.chatBottomContainer.style.display || "";
 
-      // Hide Colonist's original chat UI
+      // FIRST: Sync existing chat messages from virtualScroller BEFORE hiding it
+      this.syncChatMessages();
+
+      // THEN: Hide Colonist's original chat UI
       this.virtualContainer.style.display = "none";
       this.chatBottomContainer.style.display = "none";
 
@@ -530,14 +540,18 @@ export class IntegratedChatPanel {
       this.isMounted = true;
       console.debug("[HexKit] Integrated panel mounted in chat container");
 
-      // Start syncing chat messages from virtual scroller to our chat view
+      // Start watching for new chat messages
       this.startChatSync();
     } else if (this.chatContainer) {
       // Fallback: append to chat container
       this.chatContainer.appendChild(this.host);
       this.isMounted = true;
       console.debug("[HexKit] Integrated panel mounted to chat container (fallback)");
-      this.startChatSync();
+      // Try to sync if virtualScroller exists
+      if (this.virtualScroller) {
+        this.syncChatMessages();
+        this.startChatSync();
+      }
     } else {
       // Final fallback: body
       document.body.appendChild(this.host);
@@ -747,13 +761,13 @@ export class IntegratedChatPanel {
           </div>
         </div>
 
-        <div class="hk-dice-view" role="tabpanel" style="display: none; flex-direction: column;">
-          <header class="hk-dice-header">
+        <div class="hk-dice-view" role="tabpanel" style="display: none; flex-direction: column; max-height: 500px; overflow: auto;">
+          <header class="hk-dice-header" style="flex-shrink: 0;">
             <span>Dice Statistics</span>
             <button class="hk-dice-view-button" type="button" title="Cycle dice view">View: bell curve</button>
           </header>
-          <p class="hk-dice-explanation">Now = observed count across all tracked players. Expected = total tracked rolls × the standard 2d6 chance for that sum.</p>
-          <div class="hk-dice-view-inner" style="flex: 1; overflow: auto;"></div>
+          <p class="hk-dice-explanation" style="flex-shrink: 0;">Now = observed count across all tracked players. Expected = total tracked rolls × the standard 2d6 chance for that sum.</p>
+          <div class="hk-dice-view-inner" style="flex: 1; overflow: auto; max-height: 400px;"></div>
 
           <div class="hk-player-luck" hidden>
             <div class="hk-section-header">End-Game Luck</div>
@@ -1351,36 +1365,46 @@ function renderBellCurveView(
   showExpected: boolean,
   showDeviation: boolean,
 ): string {
+  // Horizontal bell curve: X axis = dice sum (2-12), bar length = count
+  // Using a consistent reference max for proper proportional scaling
   const maxObserved = showObserved ? Math.max(1, ...sums.map(s => s.observed)) : 0;
   const maxExpected = showExpected ? Math.max(1, ...sums.map(s => s.expected)) : 0;
-  const maxValue = Math.max(maxObserved, maxExpected);
+  const referenceMax = Math.max(maxObserved, maxExpected, 1);
 
   const bars = sums.map((stat) => {
-    const observedPct = showObserved && maxValue > 0 ? (stat.observed / maxValue) * 100 : 0;
-    const expectedPct = showExpected && maxValue > 0 ? (stat.expected / maxValue) * 100 : 0;
+    const observedPct = showObserved ? (stat.observed / referenceMax) * 100 : 0;
+    const expectedPct = showExpected ? (stat.expected / referenceMax) * 100 : 0;
     const status = showDeviation ? stat.status : "neutral";
-    const label = `${stat.total}: ${showObserved ? `${stat.observed} now` : ""}${showObserved && showExpected ? ", " : ""}${showExpected ? `${formatExpected(stat.expected)} expected` : ""}${showDeviation ? `, ${statusLabel(stat.status)}` : ""}`;
-    return `<div class=\"bell-bar\" role=\"listitem\" title=\"${label}\" style=\"--observed: ${observedPct.toFixed(2)}%; --expected: ${expectedPct.toFixed(2)}%;\">
-      <span class=\"bell-label\">${stat.total}</span>
-      <div class=\"bell-track\">
-        ${showObserved ? `<span class=\"bell-fill-observed status-${status}\" style=\"width: var(--observed);\"></span>` : ""}
-        ${showExpected ? `<span class=\"bell-fill-expected\" style=\"width: var(--expected);\"></span>` : ""}
+    const statusClass = showDeviation ? `status-${stat.status}` : "";
+    
+    const labelParts = [];
+    if (showObserved) labelParts.push(`${stat.observed} observed`);
+    if (showExpected) labelParts.push(`${formatExpected(stat.expected)} expected`);
+    if (showDeviation) labelParts.push(statusLabel(stat.status));
+    const label = `${stat.total}: ${labelParts.join(", ")}`;
+
+    return `<div class="bell-bar" role="listitem" title="${label}">
+      <span class="bell-label">${stat.total}</span>
+      <div class="bell-track">
+        ${showObserved ? `<span class="bell-fill bell-fill-observed ${statusClass}" style="width: ${observedPct.toFixed(2)}%;"></span>` : ""}
+        ${showExpected ? `<span class="bell-fill bell-fill-expected" style="width: ${expectedPct.toFixed(2)}%;"></span>` : ""}
       </div>
+      <span class="bell-value">${showObserved ? stat.observed : ""}${showObserved && showExpected ? " / " : ""}${showExpected ? formatExpected(stat.expected) : ""}</span>
     </div>`;
   }).join("");
 
   const legendParts = [];
-  if (showObserved) legendParts.push(`<span class=\"bell-legend-item\"><span class=\"bell-legend-color observed\"></span> Observed</span>`);
-  if (showExpected) legendParts.push(`<span class=\"bell-legend-item\"><span class=\"bell-legend-color expected\"></span> Expected</span>`);
+  if (showObserved) legendParts.push(`<span class="bell-legend-item"><span class="bell-legend-color observed"></span> Observed</span>`);
+  if (showExpected) legendParts.push(`<span class="bell-legend-item"><span class="bell-legend-color expected"></span> Expected</span>`);
   if (showDeviation) {
-    legendParts.push(`<span class=\"bell-legend-item\"><span class=\"bell-legend-color above\"></span> Above</span>`);
-    legendParts.push(`<span class=\"bell-legend-item\"><span class=\"bell-legend-color average\"></span> Average</span>`);
-    legendParts.push(`<span class=\"bell-legend-item\"><span class=\"bell-legend-color below\"></span> Below</span>`);
+    legendParts.push(`<span class="bell-legend-item"><span class="bell-legend-color above"></span> Above</span>`);
+    legendParts.push(`<span class="bell-legend-item"><span class="bell-legend-color average"></span> Average</span>`);
+    legendParts.push(`<span class="bell-legend-item"><span class="bell-legend-color below"></span> Below</span>`);
   }
 
-  return `<div class=\"bell-curve-container\">
-    <div class=\"bell-legend\">${legendParts.join("")}</div>
-    <div class=\"bell-bars\" role=\"list\">${bars}</div>
+  return `<div class="bell-curve-container">
+    <div class="bell-legend">${legendParts.join("")}</div>
+    <div class="bell-bars" role="list">${bars}</div>
   </div>`;
 }
 
