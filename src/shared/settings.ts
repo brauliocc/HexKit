@@ -73,7 +73,7 @@ export async function resetSettings(): Promise<Settings> {
   return defaults;
 }
 
-export function subscribeToSettings(listener: (settings: Settings) => void): () => void {
+export function subscribeToSettings(listener: (settings: Partial<Settings>) => void): () => void {
   if (typeof chrome === "undefined" || !chrome.storage?.onChanged) {
     return () => undefined;
   }
@@ -92,7 +92,7 @@ export function subscribeToSettings(listener: (settings: Settings) => void): () 
     }
 
     if (Object.keys(patch).length > 0) {
-      listener(sanitizeSettings(patch));
+      listener(patch);
     }
   };
 
