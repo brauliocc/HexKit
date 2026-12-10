@@ -1,3 +1,4 @@
+import { FullscreenController } from "../features/fullscreen/controller";
 import { DiceTracker } from "../features/dice/tracker";
 import type { DiceStats } from "../features/dice/types";
 import { loadSettings, sanitizeSettings, saveSettings, subscribeToSettings, type Settings } from "../shared/settings";
@@ -16,6 +17,7 @@ async function start(): Promise<void> {
   let tracker: DiceTracker | null = null;
   let latestStats: DiceStats | null = null;
   let finalized = false;
+  const fullscreen = new FullscreenController();
   const overlay = new HexKitOverlay(settings, async (patch) => {
     settings = await saveSettings(patch);
     overlay.update(settings);
@@ -31,9 +33,24 @@ async function start(): Promise<void> {
     finalized = true;
     overlay.setPlayerLuck(latestStats?.players ?? []);
     overlay.setStatus(latestStats ? "Game finalized. Player luck is based on recorded rolls." : "No dice rolls were recorded for this game.");
+  },
+  () => {
+    if (!settings.fullscreenEnabled) {
+      overlay.setStatus("Fullscreen is disabled in settings.");
+      return;
+    }
+
+    void fullscreen.toggle().catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : "Fullscreen could not be enabled.";
+      overlay.setStatus(message);
+    });
   });
 
+  fullscreen.setListener((active) => overlay.setFullscreenState(active));
   overlay.mount();
+  overlay.setFullscreenState(fullscreen.isActive());
+  const handleFullscreenChange = (): void => fullscreen.handleFullscreenChange();
+  document.addEventListener("fullscreenchange", handleFullscreenChange);
 
   let trackedRoot: HTMLElement | null = null;
   let discoveryTimer: number | undefined;
@@ -117,6 +134,7 @@ async function start(): Promise<void> {
   window.addEventListener("pagehide", () => {
     unsubscribe();
     stopTracker();
+    document.removeEventListener("fullscreenchange", handleFullscreenChange);
     themeObserver.disconnect();
     discoveryObserver.disconnect();
   }, { once: true });

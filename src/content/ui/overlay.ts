@@ -23,6 +23,7 @@ export class HexKitOverlay {
   private readonly diceTable: HTMLTableSectionElement;
   private readonly playerLuckCard: HTMLDivElement;
   private readonly playersTable: HTMLTableSectionElement;
+  private readonly fullscreenButton: HTMLButtonElement;
   private readonly toggleButton: HTMLButtonElement;
   private readonly settingsButton: HTMLButtonElement;
   private readonly closeSettingsButton: HTMLButtonElement;
@@ -35,6 +36,7 @@ export class HexKitOverlay {
     private readonly onSettingsPatch: SettingsPatchHandler,
     private readonly onReset: OverlayActionHandler = () => undefined,
     private readonly onFinalize: OverlayActionHandler = () => undefined,
+    private readonly onFullscreen: OverlayActionHandler = () => undefined,
   ) {
     this.host = document.createElement("div");
     this.host.id = "hexkit-overlay-host";
@@ -50,6 +52,7 @@ export class HexKitOverlay {
     this.diceTable = this.shadow.querySelector<HTMLTableSectionElement>(".dice-table-body")!;
     this.playerLuckCard = this.shadow.querySelector<HTMLDivElement>(".player-luck-card")!;
     this.playersTable = this.shadow.querySelector<HTMLTableSectionElement>(".players-table-body")!;
+    this.fullscreenButton = this.shadow.querySelector<HTMLButtonElement>(".fullscreen-button")!;
     this.toggleButton = this.shadow.querySelector<HTMLButtonElement>(".toggle-button")!;
     this.settingsButton = this.shadow.querySelector<HTMLButtonElement>(".settings-button")!;
     this.closeSettingsButton = this.shadow.querySelector<HTMLButtonElement>(".close-settings")!;
@@ -67,6 +70,7 @@ export class HexKitOverlay {
     this.closeSettingsButton.addEventListener("click", () => this.closeSettings());
     this.shadow.querySelector<HTMLButtonElement>(".reset-button")!.addEventListener("click", () => this.onReset());
     this.shadow.querySelector<HTMLButtonElement>(".finalize-button")!.addEventListener("click", () => this.onFinalize());
+    this.fullscreenButton.addEventListener("click", () => this.onFullscreen());
 
     this.update(settings);
   }
@@ -85,6 +89,7 @@ export class HexKitOverlay {
     if (!settings.endGameLuckEnabled) {
       this.playerLuckCard.hidden = true;
     }
+    this.fullscreenButton.hidden = !settings.fullscreenEnabled;
 
     for (const [key, input] of this.featureInputs) {
       input.checked = settings[key];
@@ -126,6 +131,11 @@ export class HexKitOverlay {
           <td><span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "N/A" : statusLabel(player.status)}</span></td>
         </tr>
       `).join("");
+  }
+
+  setFullscreenState(active: boolean): void {
+    this.fullscreenButton.textContent = active ? "Exit fullscreen" : "Fullscreen";
+    this.fullscreenButton.setAttribute("aria-pressed", String(active));
   }
 
   refreshTheme(): void {
@@ -216,6 +226,7 @@ export class HexKitOverlay {
             </div>
           </div>
           <div class="panel-actions">
+            <button class="secondary-button fullscreen-button" type="button" aria-pressed="false">Fullscreen</button>
             <button class="secondary-button finalize-button" type="button">Finalize game</button>
             <button class="secondary-button reset-button" type="button">Reset game data</button>
           </div>
@@ -375,7 +386,7 @@ const STYLES = `
   .luck-average, .luck-insufficient { color: #b7831e; }
   .empty-cell { color: var(--hexkit-muted); padding: 12px; text-align: center; }
   .sr-only { clip: rect(0, 0, 0, 0); clip-path: inset(50%); height: 1px; overflow: hidden; position: absolute; white-space: nowrap; width: 1px; }
-  .panel-actions { border-top: 1px solid var(--hexkit-border); padding: 10px 14px 14px; }
+  .panel-actions { border-top: 1px solid var(--hexkit-border); display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px 14px; }
   .secondary-button { background: transparent; border: 1px solid var(--hexkit-border); border-radius: 8px; color: var(--hexkit-muted); font-size: 11px; padding: 7px 10px; }
   .secondary-button:hover, .secondary-button:focus-visible { background: var(--hexkit-surface); color: var(--hexkit-text); outline: none; }
   .settings-panel { border-top: 1px solid var(--hexkit-border); padding-bottom: 14px; }
