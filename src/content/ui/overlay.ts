@@ -400,7 +400,15 @@ export class IntegratedChatPanel {
     if (this.chatContainer && this.virtualScroller) {
       // Insert before the virtual scroller so it appears at the top of chat
       this.chatContainer.insertBefore(this.host, this.virtualScroller);
-      console.debug("[HexKit] Integrated panel mounted in chat container");
+      console.debug("[HexKit] Integrated panel mounted in chat container", this.host);
+
+      // If virtual scroller has 0 height, watch for it to get content
+      const vsStyle = window.getComputedStyle(this.virtualScroller);
+      const vsHeight = parseFloat(vsStyle.height);
+      if (vsHeight === 0) {
+        console.debug("[HexKit] Virtual scroller has 0 height, watching for resize");
+        this.watchVirtualScrollerResize();
+      }
     } else {
       // Fallback: append to body
       document.body.append(this.host);
@@ -409,7 +417,33 @@ export class IntegratedChatPanel {
     this.refreshTheme();
   }
 
+  private virtualScrollerResizeObserver: MutationObserver | null = null;
+
+  private watchVirtualScrollerResize(): void {
+    if (this.virtualScrollerResizeObserver) return;
+    this.virtualScrollerResizeObserver = new MutationObserver(() => {
+      if (!this.virtualScroller) return;
+      const vsStyle = window.getComputedStyle(this.virtualScroller);
+      const vsHeight = parseFloat(vsStyle.height);
+      if (vsHeight > 0) {
+        console.debug("[HexKit] Virtual scroller now has height:", vsHeight);
+        this.virtualScrollerResizeObserver?.disconnect();
+        this.virtualScrollerResizeObserver = null;
+        // Ensure panel is visible
+        this.host.style.display = this.settings.integratedChatPanel ? "block" : "none";
+      }
+    });
+    this.virtualScrollerResizeObserver.observe(this.virtualScroller!, {
+      attributes: true,
+      attributeFilter: ["style"]
+    });
+  }
+
   unmount(): void {
+    if (this.virtualScrollerResizeObserver) {
+      this.virtualScrollerResizeObserver.disconnect();
+      this.virtualScrollerResizeObserver = null;
+    }
     if (this.host.isConnected) {
       this.host.remove();
     }
