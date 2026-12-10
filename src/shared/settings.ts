@@ -5,6 +5,7 @@ export type Settings = {
   diceTrackingEnabled: boolean;
   endGameLuckEnabled: boolean;
   fullscreenEnabled: boolean;
+  overrideFullscreenButton: boolean;
   autoRejectTrades: boolean;
   compactMode: boolean;
   showObservedCounts: boolean;
@@ -19,6 +20,7 @@ export const DEFAULT_SETTINGS: Settings = {
   diceTrackingEnabled: true,
   endGameLuckEnabled: true,
   fullscreenEnabled: true,
+  overrideFullscreenButton: false,
   autoRejectTrades: false,
   compactMode: false,
   showObservedCounts: true,
@@ -33,6 +35,7 @@ const BOOLEAN_KEYS: Array<keyof Settings> = [
   "diceTrackingEnabled",
   "endGameLuckEnabled",
   "fullscreenEnabled",
+  "overrideFullscreenButton",
   "autoRejectTrades",
   "compactMode",
   "showObservedCounts",

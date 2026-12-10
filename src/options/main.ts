@@ -9,6 +9,7 @@ const fields: Array<{ key: keyof Settings; label: string; description: string }>
   { key: "diceTrackingEnabled", label: "Dice statistics", description: "Track rolls and compare them with the standard 2d6 curve." },
   { key: "endGameLuckEnabled", label: "End-game luck", description: "Show player roll summaries when a game ends." },
   { key: "fullscreenEnabled", label: "Fullscreen control", description: "Expose a browser fullscreen button in the page UI." },
+  { key: "overrideFullscreenButton", label: "Override fullscreen button", description: "Replace Colonist's fullscreen button with browser native fullscreen (bypasses member popup)." },
   { key: "autoRejectTrades", label: "Auto-reject trades", description: "Reject incoming trades when requested resources are unavailable. Disabled by default." },
   { key: "compactMode", label: "Compact panel", description: "Use a smaller panel footprint during games." },
   { key: "showObservedCounts", label: "Show observed counts", description: "Show how many times each sum has appeared across tracked rolls." },

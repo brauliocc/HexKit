@@ -13,6 +13,7 @@ const COLONIST_CHAT_SELECTORS = {
   virtualScroller: ['[class*="virtualScroller"]', '[class*="VirtualScroller"]', '[class*="virtual-scroller"]', '[data-testid*="scroller"]'],
   chatBottomContainer: ['[class*="chatBottomContainer"]', '[class*="ChatBottomContainer"]', '[class*="chat-bottom"]', '[data-testid*="chat-form"]'],
   minimizeButton: ['[class*="chatMinimizeButton"]', '[class*="ChatMinimizeButton"]', '[class*="chat-minimize"]'],
+  fullscreenButton: ['[class*="fullScreenButton"]', '[class*="FullScreenButton"]', '[class*="fullscreen-button"]', '[data-testid*="fullscreen"]'],
   maximizedClass: "maximized",
 } as const;
 
@@ -20,6 +21,7 @@ const FEATURE_LABELS: Array<{ key: keyof Settings; label: string; description: s
   { key: "diceTrackingEnabled", label: "Dice statistics", description: "Track visible game rolls and compare them with the 2d6 distribution." },
   { key: "endGameLuckEnabled", label: "End-game luck", description: "Show a per-player roll summary when a game ends." },
   { key: "fullscreenEnabled", label: "Fullscreen control", description: "Show a browser fullscreen control inside the page." },
+  { key: "overrideFullscreenButton", label: "Override fullscreen button", description: "Replace Colonist's fullscreen button with browser native fullscreen (bypasses member popup)." },
   { key: "autoRejectTrades", label: "Auto-reject trades", description: "Reject incoming trades only when the requested resources are unavailable." },
   { key: "compactMode", label: "Compact panel", description: "Use a smaller in-page panel footprint." },
   { key: "showObservedCounts", label: "Show observed counts", description: "Show how many times each sum has appeared across tracked rolls." },
@@ -52,6 +54,8 @@ export class HexKitOverlay {
   private diceViewMode: DiceViewMode = "table";
   private expanded = false;
   private settingsOpen = false;
+  private colonistFullscreenObserver: MutationObserver | null = null;
+  private colonistFullscreenButton: HTMLButtonElement | null = null;
 
   constructor(
     private settings: Settings,
@@ -106,6 +110,7 @@ export class HexKitOverlay {
       document.documentElement.append(this.host);
     }
     this.refreshTheme();
+    this.maybeOverrideColonistFullscreen();
   }
 
   update(settings: Settings): void {
@@ -126,6 +131,51 @@ export class HexKitOverlay {
 
     this.toggleButton.setAttribute("aria-label", settings.panelEnabled ? "Open HexKit panel" : "Open HexKit settings");
     this.toggleButton.title = settings.panelEnabled ? "Open HexKit" : "HexKit settings";
+
+    this.maybeOverrideColonistFullscreen();
+  }
+
+  private maybeOverrideColonistFullscreen(): void {
+    if (!this.settings.overrideFullscreenButton) {
+      if (this.colonistFullscreenObserver) {
+        this.colonistFullscreenObserver.disconnect();
+        this.colonistFullscreenObserver = null;
+      }
+      if (this.colonistFullscreenButton) {
+        this.colonistFullscreenButton.style.display = "";
+        this.colonistFullscreenButton = null;
+      }
+      return;
+    }
+
+    // Find Colonist's fullscreen button
+    const findButton = () => {
+      for (const selector of COLONIST_CHAT_SELECTORS.fullscreenButton) {
+        const btn = document.querySelector<HTMLButtonElement>(selector);
+        if (btn) return btn;
+      }
+      return null;
+    };
+
+    this.colonistFullscreenButton = findButton();
+    if (this.colonistFullscreenButton) {
+      // Hide Colonist's button and add click handler for native fullscreen
+      this.colonistFullscreenButton.style.display = "none";
+      this.colonistFullscreenButton.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void this.onFullscreen();
+      }, { once: true });
+      console.debug("[HexKit] Overrode Colonist fullscreen button");
+    } else {
+      // Watch for it to appear
+      if (!this.colonistFullscreenObserver) {
+        this.colonistFullscreenObserver = new MutationObserver(() => {
+          this.maybeOverrideColonistFullscreen();
+        });
+        this.colonistFullscreenObserver.observe(document.body, { childList: true, subtree: true });
+      }
+    }
   }
 
   setStatus(message: string): void {
@@ -320,7 +370,7 @@ export class IntegratedChatPanel {
   private readonly playerLuckContainer: HTMLDivElement;
   private readonly status: HTMLParagraphElement;
   private latestStats: DiceStats | null = null;
-  private diceViewMode: DiceViewMode = "table";
+  private diceViewMode: DiceViewMode = "bell"; // Default to bell curve
   private currentView: "chat" | "dice" = "chat";
   private chatContainer: HTMLElement | null = null;
   private virtualScroller: HTMLElement | null = null;
@@ -329,6 +379,7 @@ export class IntegratedChatPanel {
   private chatInputArea: HTMLElement | null = null;
   private minimized: boolean = false;
   private chatMinimizeObserver: MutationObserver | null = null;
+  private chatDiscoveryTimer: number | null = null;
 
   constructor(
     private settings: Settings,
@@ -357,7 +408,6 @@ export class IntegratedChatPanel {
     this.diceViewButton.addEventListener("click", () => this.cycleDiceView());
     this.host.querySelector<HTMLButtonElement>(".hk-reset")!.addEventListener("click", () => this.onReset());
     this.host.querySelector<HTMLButtonElement>(".hk-finalize")!.addEventListener("click", () => this.onFinalize());
-    // No fullscreen button in integrated panel - only in floating HK panel
 
     this.findChatContainer();
     this.update(settings);
@@ -404,6 +454,17 @@ export class IntegratedChatPanel {
     return false;
   }
 
+  private scheduleChatDiscovery(): void {
+    if (this.chatDiscoveryTimer !== null) return;
+    this.chatDiscoveryTimer = window.setTimeout(() => {
+      this.chatDiscoveryTimer = null;
+      this.findChatContainer();
+      if (this.virtualScroller && this.virtualContainer) {
+        this.mount();
+      }
+    }, 500);
+  }
+
   private watchChatMinimize(): void {
     if (this.chatMinimizeObserver) {
       this.chatMinimizeObserver.disconnect();
@@ -446,6 +507,14 @@ export class IntegratedChatPanel {
     this.ensureChatContainerFound();
 
     if (this.virtualScroller && this.virtualContainer) {
+      // Force virtual scroller to have height if it's 0
+      const vsStyle = window.getComputedStyle(this.virtualScroller);
+      const vsHeight = parseFloat(vsStyle.height);
+      if (vsHeight === 0) {
+        this.virtualScroller.style.height = "calc(100% - 60px)";
+        console.debug("[HexKit] Forced virtualScroller height");
+      }
+
       // Save original chat content
       this.originalChatContent = document.createDocumentFragment();
       while (this.virtualScroller.firstChild) {
@@ -499,6 +568,10 @@ export class IntegratedChatPanel {
     if (this.chatMinimizeObserver) {
       this.chatMinimizeObserver.disconnect();
       this.chatMinimizeObserver = null;
+    }
+    if (this.chatDiscoveryTimer !== null) {
+      window.clearTimeout(this.chatDiscoveryTimer);
+      this.chatDiscoveryTimer = null;
     }
     // Restore original chat content if we saved it
     if (this.originalChatContent && this.virtualScroller) {
@@ -679,7 +752,7 @@ export class IntegratedChatPanel {
         <div class="hk-dice-view" role="tabpanel" style="display: none;">
           <header class="hk-dice-header">
             <span>Dice Statistics</span>
-            <button class="hk-dice-view-button" type="button" title="Cycle dice view">View: table</button>
+            <button class="hk-dice-view-button" type="button" title="Cycle dice view">View: bell curve</button>
           </header>
           <p class="hk-dice-explanation">Now = observed count across all tracked players. Expected = total tracked rolls × the standard 2d6 chance for that sum.</p>
           <div class="hk-dice-view-inner"></div>
