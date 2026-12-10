@@ -1,6 +1,7 @@
 import { DiceTracker } from "../features/dice/tracker";
+import type { DiceStats } from "../features/dice/types";
 import { loadSettings, sanitizeSettings, saveSettings, subscribeToSettings, type Settings } from "../shared/settings";
-import { findDiceHistoryRoot } from "./dom-discovery";
+import { findDiceHistoryRoot, findGameEndSignal, hasVisibleGameEndText } from "./dom-discovery";
 import { HexKitOverlay } from "./ui/overlay";
 
 const SUPPORTED_HOSTS = new Set(["colonist.io", "www.colonist.io"]);
@@ -12,14 +13,28 @@ async function start(): Promise<void> {
 
   const initialSettings = await loadSettings();
   let settings: Settings = initialSettings;
+  let tracker: DiceTracker | null = null;
+  let latestStats: DiceStats | null = null;
+  let finalized = false;
   const overlay = new HexKitOverlay(settings, async (patch) => {
     settings = await saveSettings(patch);
     overlay.update(settings);
+  },
+  () => {
+    tracker?.reset();
+    latestStats = null;
+    finalized = false;
+    overlay.setPlayerLuck([], false);
+    overlay.setStatus("Current-game dice data was reset.");
+  },
+  () => {
+    finalized = true;
+    overlay.setPlayerLuck(latestStats?.players ?? []);
+    overlay.setStatus(latestStats ? "Game finalized. Player luck is based on recorded rolls." : "No dice rolls were recorded for this game.");
   });
 
   overlay.mount();
 
-  let tracker: DiceTracker | null = null;
   let trackedRoot: HTMLElement | null = null;
   let discoveryTimer: number | undefined;
 
@@ -46,8 +61,26 @@ async function start(): Promise<void> {
 
     stopTracker();
     trackedRoot = historyRoot;
-    tracker = new DiceTracker(historyRoot, (stats) => overlay.setDiceStats(stats));
+    tracker = new DiceTracker(historyRoot, (stats) => {
+      latestStats = stats;
+      overlay.setDiceStats(stats);
+      if (finalized && settings.endGameLuckEnabled) {
+        overlay.setPlayerLuck(stats.players);
+      }
+    });
     tracker.start();
+  };
+
+  const maybeFinalizeGame = (): void => {
+    if (!settings.endGameLuckEnabled || finalized) {
+      return;
+    }
+
+    if (findGameEndSignal() || hasVisibleGameEndText()) {
+      finalized = true;
+      overlay.setPlayerLuck(latestStats?.players ?? []);
+      overlay.setStatus("Game ended. Player luck is based on recorded rolls.");
+    }
   };
 
   const scheduleDiscovery = (): void => {
@@ -57,10 +90,12 @@ async function start(): Promise<void> {
     discoveryTimer = window.setTimeout(() => {
       discoveryTimer = undefined;
       attachTracker();
+      maybeFinalizeGame();
     }, 150);
   };
 
   attachTracker();
+  maybeFinalizeGame();
 
   const unsubscribe = subscribeToSettings((changedSettings) => {
     settings = sanitizeSettings({ ...settings, ...changedSettings });

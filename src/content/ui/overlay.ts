@@ -1,7 +1,8 @@
-import type { DiceStats, DiceStatus } from "../../features/dice/types";
+import type { DiceStats, DiceStatus, PlayerLuck } from "../../features/dice/types";
 import type { Settings } from "../../shared/settings";
 
 export type SettingsPatchHandler = (patch: Partial<Settings>) => void | Promise<void>;
+export type OverlayActionHandler = () => void;
 
 const FEATURE_LABELS: Array<{ key: keyof Settings; label: string; description: string }> = [
   { key: "diceTrackingEnabled", label: "Dice statistics", description: "Track visible game rolls and compare them with the 2d6 distribution." },
@@ -20,6 +21,8 @@ export class HexKitOverlay {
   private readonly status: HTMLParagraphElement;
   private readonly diceCount: HTMLElement;
   private readonly diceTable: HTMLTableSectionElement;
+  private readonly playerLuckCard: HTMLDivElement;
+  private readonly playersTable: HTMLTableSectionElement;
   private readonly toggleButton: HTMLButtonElement;
   private readonly settingsButton: HTMLButtonElement;
   private readonly closeSettingsButton: HTMLButtonElement;
@@ -30,6 +33,8 @@ export class HexKitOverlay {
   constructor(
     private settings: Settings,
     private readonly onSettingsPatch: SettingsPatchHandler,
+    private readonly onReset: OverlayActionHandler = () => undefined,
+    private readonly onFinalize: OverlayActionHandler = () => undefined,
   ) {
     this.host = document.createElement("div");
     this.host.id = "hexkit-overlay-host";
@@ -43,6 +48,8 @@ export class HexKitOverlay {
     this.status = this.shadow.querySelector<HTMLParagraphElement>(".status")!;
     this.diceCount = this.shadow.querySelector<HTMLElement>(".dice-count")!;
     this.diceTable = this.shadow.querySelector<HTMLTableSectionElement>(".dice-table-body")!;
+    this.playerLuckCard = this.shadow.querySelector<HTMLDivElement>(".player-luck-card")!;
+    this.playersTable = this.shadow.querySelector<HTMLTableSectionElement>(".players-table-body")!;
     this.toggleButton = this.shadow.querySelector<HTMLButtonElement>(".toggle-button")!;
     this.settingsButton = this.shadow.querySelector<HTMLButtonElement>(".settings-button")!;
     this.closeSettingsButton = this.shadow.querySelector<HTMLButtonElement>(".close-settings")!;
@@ -58,9 +65,8 @@ export class HexKitOverlay {
     this.toggleButton.addEventListener("click", () => this.toggleExpanded());
     this.settingsButton.addEventListener("click", () => this.toggleSettings());
     this.closeSettingsButton.addEventListener("click", () => this.closeSettings());
-    this.shadow.querySelector<HTMLButtonElement>(".reset-button")!.addEventListener("click", () => {
-      this.setStatus("Current-game reset will be available with dice tracking.");
-    });
+    this.shadow.querySelector<HTMLButtonElement>(".reset-button")!.addEventListener("click", () => this.onReset());
+    this.shadow.querySelector<HTMLButtonElement>(".finalize-button")!.addEventListener("click", () => this.onFinalize());
 
     this.update(settings);
   }
@@ -76,6 +82,9 @@ export class HexKitOverlay {
     this.settings = settings;
     this.root.toggleAttribute("data-panel-disabled", !settings.panelEnabled);
     this.root.classList.toggle("compact", settings.compactMode);
+    if (!settings.endGameLuckEnabled) {
+      this.playerLuckCard.hidden = true;
+    }
 
     for (const [key, input] of this.featureInputs) {
       input.checked = settings[key];
@@ -103,6 +112,20 @@ export class HexKitOverlay {
     this.status.textContent = stats.rollCount === 0
       ? "Waiting for a visible dice event."
       : `${stats.rollCount} roll${stats.rollCount === 1 ? "" : "s"} compared with the 2d6 bell curve.`;
+  }
+
+  setPlayerLuck(players: PlayerLuck[], finalized = true): void {
+    this.playerLuckCard.hidden = !finalized;
+    this.playersTable.innerHTML = players.length === 0
+      ? `<tr><td class="empty-cell" colspan="4">No player-attributed rolls yet.</td></tr>`
+      : players.map((player) => `
+        <tr>
+          <th scope="row">${escapeText(player.playerName)}</th>
+          <td>${player.rolls}</td>
+          <td>${player.total} / ${player.expectedTotal}</td>
+          <td><span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "N/A" : statusLabel(player.status)}</span></td>
+        </tr>
+      `).join("");
   }
 
   refreshTheme(): void {
@@ -178,7 +201,22 @@ export class HexKitOverlay {
               </table>
             </div>
           </div>
+          <div class="player-luck-card" hidden>
+            <div class="dice-card-heading">
+              <div>
+                <span class="summary-label">End-game luck</span>
+                <strong>Player roll summary</strong>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th scope="col">Player</th><th scope="col">Rolls</th><th scope="col">Total / exp.</th><th scope="col">Result</th></tr></thead>
+                <tbody class="players-table-body"></tbody>
+              </table>
+            </div>
+          </div>
           <div class="panel-actions">
+            <button class="secondary-button finalize-button" type="button">Finalize game</button>
             <button class="secondary-button reset-button" type="button">Reset game data</button>
           </div>
           <div class="settings-panel" hidden>
@@ -208,6 +246,16 @@ function formatExpected(value: number): string {
 
 function statusLabel(status: DiceStatus): string {
   return status === "above" ? "above normal" : status === "below" ? "below normal" : "average";
+}
+
+function escapeText(value: string): string {
+  return value.replace(/[&<>\"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[character] ?? character);
 }
 
 function looksDark(color: string): boolean {
@@ -305,7 +353,8 @@ const STYLES = `
   .summary-label { color: var(--hexkit-muted); display: block; font-size: 11px; margin-bottom: 3px; }
   .summary-card strong { display: block; font-size: 14px; }
   .status { color: var(--hexkit-muted); font-size: 12px; line-height: 1.45; margin: 5px 0 0; }
-  .dice-card { border: 1px solid var(--hexkit-border); border-radius: 13px; margin: 0 14px 10px; overflow: hidden; }
+  .dice-card, .player-luck-card { border: 1px solid var(--hexkit-border); border-radius: 13px; margin: 0 14px 10px; overflow: hidden; }
+  .player-luck-card[hidden] { display: none; }
   .dice-card-heading { align-items: center; display: flex; justify-content: space-between; padding: 11px 12px 9px; }
   .dice-count { display: block; font-size: 13px; }
   .legend { align-items: center; color: var(--hexkit-muted); display: inline-flex; font-size: 9px; gap: 3px; white-space: nowrap; }
@@ -320,6 +369,11 @@ const STYLES = `
   .status-above { background: #42ae72; }
   .status-below { background: #dc5f68; }
   .status-average { background: #e0ae48; }
+  .luck-label { font-size: 10px; font-weight: 700; }
+  .luck-above { color: #42ae72; }
+  .luck-below { color: #dc5f68; }
+  .luck-average, .luck-insufficient { color: #b7831e; }
+  .empty-cell { color: var(--hexkit-muted); padding: 12px; text-align: center; }
   .sr-only { clip: rect(0, 0, 0, 0); clip-path: inset(50%); height: 1px; overflow: hidden; position: absolute; white-space: nowrap; width: 1px; }
   .panel-actions { border-top: 1px solid var(--hexkit-border); padding: 10px 14px 14px; }
   .secondary-button { background: transparent; border: 1px solid var(--hexkit-border); border-radius: 8px; color: var(--hexkit-muted); font-size: 11px; padding: 7px 10px; }

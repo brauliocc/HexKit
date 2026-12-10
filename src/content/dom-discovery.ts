@@ -20,6 +20,34 @@ export function findDiceHistoryRoot(documentRoot: ParentNode = document): HTMLEl
   return candidates.find((candidate) => scoreHistoryRoot(candidate) > 0) ?? null;
 }
 
+const GAME_END_SELECTORS = [
+  '[data-testid*="game-over" i]',
+  '[data-testid*="game-ended" i]',
+  '[data-testid*="victory" i]',
+  '[aria-label*="game over" i]',
+  '[aria-label*="game ended" i]',
+  '[class*="game-over" i]',
+  '[class*="game-ended" i]',
+  '[class*="victory" i]',
+];
+
+const GAME_END_TEXT = /\b(?:game over|game ended|victory|winner|wins the game)\b/i;
+
+export function findGameEndSignal(documentRoot: ParentNode = document): HTMLElement | null {
+  const candidates = Array.from(documentRoot.querySelectorAll<HTMLElement>(GAME_END_SELECTORS.join(",")));
+  return candidates.find((candidate) => isVisible(candidate)) ?? null;
+}
+
+export function hasVisibleGameEndText(documentRoot: ParentNode = document): boolean {
+  return Array.from(documentRoot.querySelectorAll<HTMLElement>("[role=\"dialog\"], [role=\"alert\"], h1, h2, h3"))
+    .some((candidate) => isVisible(candidate) && GAME_END_TEXT.test(candidate.textContent ?? ""));
+}
+
+function isVisible(element: HTMLElement): boolean {
+  const style = window.getComputedStyle(element);
+  return style.display !== "none" && style.visibility !== "hidden" && element.getBoundingClientRect().width > 0;
+}
+
 function scoreHistoryRoot(candidate: HTMLElement): number {
   const text = candidate.textContent ?? "";
   let score = 0;
