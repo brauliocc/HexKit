@@ -97,11 +97,12 @@ export async function resetSettings(): Promise<Settings> {
 export function subscribeToSettings(listener: (settings: Partial<Settings>) => void): () => void {
   // Use minifier-safe check
   const hasChrome = typeof chrome === "object" && chrome !== null;
-  if (!hasChrome || !chrome.storage?.onChanged) {
+  const storage = hasChrome ? (chrome as unknown as { storage?: { onChanged?: { addListener: (listener: (changes: Record<string, { newValue: unknown }>, areaName: string) => void) => void; removeListener: (listener: (changes: Record<string, { newValue: unknown }>, areaName: string) => void) => void } } }).storage : undefined;
+  if (!hasChrome || !storage?.onChanged) {
     return () => undefined;
   }
 
-  const handleChange: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (changes, areaName) => {
+  const handleChange: (changes: Record<string, { newValue: unknown }>, areaName: string) => void = (changes, areaName) => {
     if (areaName !== "sync") {
       return;
     }
@@ -119,6 +120,6 @@ export function subscribeToSettings(listener: (settings: Partial<Settings>) => v
     }
   };
 
-  chrome.storage.onChanged.addListener(handleChange);
-  return () => chrome.storage.onChanged.removeListener(handleChange);
+  storage.onChanged.addListener(handleChange);
+  return () => storage.onChanged?.removeListener(handleChange);
 }
