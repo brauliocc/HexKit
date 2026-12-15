@@ -13,7 +13,15 @@ const COLONIST_CHAT_SELECTORS = {
   virtualScroller: ['[class*="virtualScroller"]', '[class*="VirtualScroller"]', '[class*="virtual-scroller"]', '[data-testid*="scroller"]'],
   chatBottomContainer: ['[class*="chatBottomContainer"]', '[class*="ChatBottomContainer"]', '[class*="chat-bottom"]', '[data-testid*="chat-form"]'],
   minimizeButton: ['[class*="chatMinimizeButton"]', '[class*="ChatMinimizeButton"]', '[class*="chat-minimize"]'],
-  fullscreenButton: ['[class*="fullScreenButton"]', '[class*="FullScreenButton"]', '[class*="fullscreen-button"]', '[data-testid*="fullscreen"]'],
+  // Fullscreen button in Colonist is an <img> inside a clickable wrapper - target the wrapper
+  fullscreenButton: [
+    '[class*="fullScreenButton"]',
+    '[class*="FullScreenButton"]',
+    '[class*="fullscreen-button"]',
+    '[data-testid*="fullscreen"]',
+    'img[class*="fullScreenButton"]',
+    'img[class*="FullScreenButton"]'
+  ],
   maximizedClass: "maximized",
 } as const;
 
@@ -55,7 +63,7 @@ export class HexKitOverlay {
   private expanded = false;
   private settingsOpen = false;
   private colonistFullscreenObserver: MutationObserver | null = null;
-  private colonistFullscreenButton: HTMLButtonElement | null = null;
+  private colonistFullscreenButton: HTMLElement | null = null;
   private colonistFullscreenHandler: ((e: MouseEvent) => void) | null = null;
 
   constructor(
@@ -155,11 +163,18 @@ export class HexKitOverlay {
       return;
     }
 
-    // Find Colonist's fullscreen button
-    const findButton = () => {
+    // Find Colonist's fullscreen button (might be an <img> inside a clickable wrapper)
+    const findButton = (): HTMLElement | null => {
       for (const selector of COLONIST_CHAT_SELECTORS.fullscreenButton) {
-        const btn = document.querySelector<HTMLButtonElement>(selector);
-        if (btn) return btn;
+        const el = document.querySelector<HTMLElement>(selector);
+        if (el) {
+          // If it's an img, find the clickable parent (button, div with click handler, etc.)
+          if (el.tagName === "IMG") {
+            const parent = el.closest('button, [role="button"], [onclick], [data-testid*="fullscreen"], div[class*="fullScreen"], div[class*="FullScreen"]') as HTMLElement | null;
+            return parent ?? el;
+          }
+          return el;
+        }
       }
       return null;
     };
@@ -482,7 +497,7 @@ export class IntegratedChatPanel {
     this.chatDiscoveryTimer = window.setTimeout(() => {
       this.chatDiscoveryTimer = null;
       const found = this.findChatContainer();
-      if (found && this.isMounted) {
+      if (found && !this.isMounted && this.settings.integratedChatPanel) {
         this.mount();
       }
     }, 500);
@@ -621,12 +636,23 @@ export class IntegratedChatPanel {
   }
 
   private syncChatMessages(): void {
-    if (!this.virtualScroller || !this.chatMessagesContainer) return;
+    if (!this.chatMessagesContainer) return;
 
-    // Clone all messages from virtual scroller to our chat messages container
-    // Also check virtualContainer in case messages are there (virtualized list might render there)
-    const messages = this.virtualScroller.querySelectorAll('[data-index]');
-    if (messages.length > 0) {
+    // Check both virtualScroller and virtualContainer for messages
+    // (virtualized list might render in either depending on Colonist version)
+    const sources = [this.virtualScroller, this.virtualContainer].filter(Boolean) as HTMLElement[];
+    if (sources.length === 0) return;
+
+    let messages: NodeListOf<Element> | null = null;
+    for (const source of sources) {
+      const found = source.querySelectorAll('[data-index]');
+      if (found.length > 0) {
+        messages = found;
+        break;
+      }
+    }
+
+    if (messages && messages.length > 0) {
       this.chatMessagesContainer.innerHTML = "";
       messages.forEach((msg) => {
         const clone = msg.cloneNode(true) as HTMLElement;
@@ -815,13 +841,13 @@ export class IntegratedChatPanel {
           </div>
         </div>
 
-        <div class="hk-dice-view" role="tabpanel" style="display: none; flex-direction: column; height: 100%; max-height: 500px; overflow: hidden;">
+        <div class="hk-dice-view" role="tabpanel" style="display: none; flex-direction: column; height: 100%; min-height: 0; overflow: hidden;">
           <header class="hk-dice-header" style="flex-shrink: 0;">
             <span>Dice Statistics</span>
             <button class="hk-dice-view-button" type="button" title="Cycle dice view">View: bell curve</button>
           </header>
           <p class="hk-dice-explanation" style="flex-shrink: 0;">Now = observed count across all tracked players. Expected = total tracked rolls × the standard 2d6 chance for that sum.</p>
-          <div class="hk-dice-view-inner" style="flex: 1; overflow: auto; max-height: 400px; min-height: 0; padding: 0 12px;"></div>
+          <div class="hk-dice-view-inner" style="flex: 1; overflow: auto; min-height: 0; padding: 0 12px;"></div>
 
           <div class="hk-player-luck" hidden>
             <div class="hk-section-header">End-Game Luck</div>
