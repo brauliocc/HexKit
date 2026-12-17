@@ -13,6 +13,9 @@ export type Settings = {
   showDeviation: boolean;
   showPlayerLuck: boolean;
   integratedChatPanel: boolean;
+  panelX: number;
+  panelY: number;
+  panelMinimized: boolean;
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -28,6 +31,9 @@ export const DEFAULT_SETTINGS: Settings = {
   showDeviation: true,
   showPlayerLuck: true,
   integratedChatPanel: false,
+  panelX: -1, // -1 means not set (auto-position)
+  panelY: -1,
+  panelMinimized: false,
 };
 
 const BOOLEAN_KEYS: Array<keyof Settings> = [
@@ -43,6 +49,12 @@ const BOOLEAN_KEYS: Array<keyof Settings> = [
   "showDeviation",
   "showPlayerLuck",
   "integratedChatPanel",
+  "panelMinimized",
+];
+
+const NUMBER_KEYS: Array<keyof Settings> = [
+  "panelX",
+  "panelY",
 ];
 
 export function sanitizeSettings(value: unknown): Settings {
@@ -51,6 +63,12 @@ export function sanitizeSettings(value: unknown): Settings {
 
   for (const key of BOOLEAN_KEYS) {
     if (typeof candidate[key] === "boolean") {
+      settings[key] = candidate[key];
+    }
+  }
+
+  for (const key of NUMBER_KEYS) {
+    if (typeof candidate[key] === "number" && Number.isFinite(candidate[key])) {
       settings[key] = candidate[key];
     }
   }

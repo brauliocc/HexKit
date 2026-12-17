@@ -16,6 +16,9 @@ describe("settings", () => {
       showDeviation: true,
       showPlayerLuck: true,
       integratedChatPanel: false,
+      panelX: -1,
+      panelY: -1,
+      panelMinimized: false,
     });
   });
 
@@ -40,6 +43,9 @@ describe("settings", () => {
       showDeviation: false,
       showPlayerLuck: false,
       integratedChatPanel: false,
+      panelX: 100,
+      panelY: 200,
+      panelMinimized: true,
     })).toEqual({
       panelEnabled: false,
       diceTrackingEnabled: false,
@@ -53,6 +59,9 @@ describe("settings", () => {
       showDeviation: false,
       showPlayerLuck: false,
       integratedChatPanel: false,
+      panelX: 100,
+      panelY: 200,
+      panelMinimized: true,
     });
   });
 });

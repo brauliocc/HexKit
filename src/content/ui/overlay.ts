@@ -25,6 +25,16 @@ const COLONIST_CHAT_SELECTORS = {
   maximizedClass: "maximized",
 } as const;
 
+// Trade observer selectors - expanded to catch Colonist's trade UI
+const TRADE_OBSERVER_SELECTORS = [
+  '[class*="tradeContainer" i]',
+  '[class*="tradeOffer" i]',
+  '[class*="trade-offer" i]',
+  '[data-testid*="trade" i]',
+  '[class*="gameTradeOffers" i]',
+  '[class*="tradeDialog" i]',
+] as const;
+
 const FEATURE_LABELS: Array<{ key: keyof Settings; label: string; description: string }> = [
   { key: "diceTrackingEnabled", label: "Dice statistics", description: "Track visible game rolls and compare them with the 2d6 distribution." },
   { key: "endGameLuckEnabled", label: "End-game luck", description: "Show a per-player roll summary when a game ends." },
@@ -44,6 +54,7 @@ export class HexKitOverlay {
   private readonly shadow: ShadowRoot;
   private readonly root: HTMLDivElement;
   private readonly panel: HTMLDivElement;
+  private readonly panelHeader: HTMLDivElement;
   private readonly settingsPanel: HTMLDivElement;
   private readonly status: HTMLParagraphElement;
   private readonly diceCount: HTMLElement;
@@ -57,6 +68,8 @@ export class HexKitOverlay {
   private readonly toggleButton: HTMLButtonElement;
   private readonly settingsButton: HTMLButtonElement;
   private readonly closeSettingsButton: HTMLButtonElement;
+  private readonly minimizeButton: HTMLButtonElement;
+  private readonly resetPositionButton: HTMLButtonElement;
   private readonly featureInputs = new Map<keyof Settings, HTMLInputElement>();
   private latestStats: DiceStats | null = null;
   private diceViewMode: DiceViewMode = "table";
@@ -65,6 +78,12 @@ export class HexKitOverlay {
   private colonistFullscreenObserver: MutationObserver | null = null;
   private colonistFullscreenButton: HTMLElement | null = null;
   private colonistFullscreenHandler: ((e: MouseEvent) => void) | null = null;
+  // Drag state
+  private isDragging = false;
+  private dragStartX = 0;
+  private dragStartY = 0;
+  private panelStartX = 0;
+  private panelStartY = 0;
 
   constructor(
     private settings: Settings,
@@ -81,6 +100,7 @@ export class HexKitOverlay {
 
     this.root = this.shadow.querySelector<HTMLDivElement>(".root")!;
     this.panel = this.shadow.querySelector<HTMLDivElement>(".panel")!;
+    this.panelHeader = this.shadow.querySelector<HTMLDivElement>(".panel-header")!;
     this.settingsPanel = this.shadow.querySelector<HTMLDivElement>(".settings-panel")!;
     this.status = this.shadow.querySelector<HTMLParagraphElement>(".status")!;
     this.diceCount = this.shadow.querySelector<HTMLElement>(".dice-count")!;
@@ -94,6 +114,8 @@ export class HexKitOverlay {
     this.toggleButton = this.shadow.querySelector<HTMLButtonElement>(".toggle-button")!;
     this.settingsButton = this.shadow.querySelector<HTMLButtonElement>(".settings-button")!;
     this.closeSettingsButton = this.shadow.querySelector<HTMLButtonElement>(".close-settings")!;
+    this.minimizeButton = this.shadow.querySelector<HTMLButtonElement>(".minimize-button")!;
+    this.resetPositionButton = this.shadow.querySelector<HTMLButtonElement>(".reset-position-button")!;
 
     this.shadow.querySelectorAll<HTMLInputElement>("input[data-setting]").forEach((input) => {
       const key = input.dataset.setting as keyof Settings;
@@ -110,6 +132,13 @@ export class HexKitOverlay {
     this.shadow.querySelector<HTMLButtonElement>(".finalize-button")!.addEventListener("click", () => this.onFinalize());
     this.fullscreenButton.addEventListener("click", () => this.onFullscreen());
     this.diceViewButton.addEventListener("click", () => this.cycleDiceView());
+    this.minimizeButton.addEventListener("click", () => this.toggleMinimized());
+    this.resetPositionButton.addEventListener("click", () => this.resetPosition());
+
+    // Drag event listeners on panel header
+    this.panelHeader.addEventListener("mousedown", this.onDragStart.bind(this));
+    document.addEventListener("mousemove", this.onDragMove.bind(this));
+    document.addEventListener("mouseup", this.onDragEnd.bind(this));
 
     this.update(settings);
   }
@@ -118,11 +147,107 @@ export class HexKitOverlay {
     if (!this.host.isConnected) {
       document.documentElement.append(this.host);
     }
+    // Apply saved position
+    this.applySavedPosition();
+    // Apply minimized state
+    this.applyMinimizedState();
     this.refreshTheme();
     this.maybeOverrideColonistFullscreen();
   }
 
+  private applySavedPosition(): void {
+    const { panelX, panelY } = this.settings;
+    if (panelX >= 0 && panelY >= 0) {
+      this.panel.style.left = `${panelX}px`;
+      this.panel.style.top = `${panelY}px`;
+      this.panel.style.right = "auto";
+      this.panel.style.bottom = "auto";
+      this.panel.style.position = "fixed";
+    }
+  }
+
+  private applyMinimizedState(): void {
+    const { panelMinimized } = this.settings;
+    this.panel.classList.toggle("minimized", panelMinimized);
+    this.minimizeButton.setAttribute("aria-expanded", String(!panelMinimized));
+    this.minimizeButton.textContent = panelMinimized ? "□" : "—";
+    this.minimizeButton.title = panelMinimized ? "Expand panel" : "Minimize panel";
+  }
+
+  private toggleMinimized(): void {
+    const newMinimized = !this.settings.panelMinimized;
+    void this.onSettingsPatch({ panelMinimized: newMinimized });
+  }
+
+  private resetPosition(): void {
+    void this.onSettingsPatch({ panelX: -1, panelY: -1 });
+    this.panel.style.left = "";
+    this.panel.style.top = "";
+    this.panel.style.right = "";
+    this.panel.style.bottom = "";
+    this.panel.style.position = "";
+  }
+
+  private onDragStart(e: MouseEvent): void {
+    // Only allow dragging from the header, not from buttons
+    const target = e.target as HTMLElement;
+    if (target.closest("button")) return;
+
+    this.isDragging = true;
+    this.dragStartX = e.clientX;
+    this.dragStartY = e.clientY;
+
+    const rect = this.panel.getBoundingClientRect();
+    this.panelStartX = rect.left;
+    this.panelStartY = rect.top;
+
+    // Ensure panel has fixed positioning
+    this.panel.style.position = "fixed";
+    this.panel.style.left = `${this.panelStartX}px`;
+    this.panel.style.top = `${this.panelStartY}px`;
+    this.panel.style.right = "auto";
+    this.panel.style.bottom = "auto";
+
+    this.panelHeader.style.cursor = "grabbing";
+    e.preventDefault();
+  }
+
+  private onDragMove(e: MouseEvent): void {
+    if (!this.isDragging) return;
+
+    const dx = e.clientX - this.dragStartX;
+    const dy = e.clientY - this.dragStartY;
+
+    const newX = this.panelStartX + dx;
+    const newY = this.panelStartY + dy;
+
+    // Constrain to viewport
+    const panelRect = this.panel.getBoundingClientRect();
+    const maxX = window.innerWidth - panelRect.width;
+    const maxY = window.innerHeight - panelRect.height;
+
+    const constrainedX = Math.max(0, Math.min(newX, maxX));
+    const constrainedY = Math.max(0, Math.min(newY, maxY));
+
+    this.panel.style.left = `${constrainedX}px`;
+    this.panel.style.top = `${constrainedY}px`;
+  }
+
+  private onDragEnd(e: MouseEvent): void {
+    if (!this.isDragging) return;
+
+    this.isDragging = false;
+    this.panelHeader.style.cursor = "grab";
+
+    // Save position to settings
+    const rect = this.panel.getBoundingClientRect();
+    void this.onSettingsPatch({ panelX: Math.round(rect.left), panelY: Math.round(rect.top) });
+  }
+
   update(settings: Settings): void {
+    const wasMinimized = this.settings.panelMinimized;
+    const wasPositionSet = this.settings.panelX >= 0 && this.settings.panelY >= 0;
+
     this.settings = settings;
     this.root.toggleAttribute("data-panel-disabled", !settings.panelEnabled);
     this.root.classList.toggle("compact", settings.compactMode);
@@ -140,6 +265,20 @@ export class HexKitOverlay {
 
     this.toggleButton.setAttribute("aria-label", settings.panelEnabled ? "Open HexKit panel" : "Open HexKit settings");
     this.toggleButton.title = settings.panelEnabled ? "Open HexKit" : "HexKit settings";
+
+    // Handle minimized state change
+    if (wasMinimized !== settings.panelMinimized) {
+      this.applyMinimizedState();
+    }
+
+    // Handle position reset
+    if (wasPositionSet && (settings.panelX < 0 || settings.panelY < 0)) {
+      this.panel.style.left = "";
+      this.panel.style.top = "";
+      this.panel.style.right = "";
+      this.panel.style.bottom = "";
+      this.panel.style.position = "";
+    }
 
     this.maybeOverrideColonistFullscreen();
   }
@@ -320,7 +459,10 @@ export class HexKitOverlay {
               <p class="eyebrow">HEXKIT</p>
               <h1>Table tools</h1>
             </div>
-            <button class="settings-button" type="button" aria-expanded="false" aria-label="Open settings" title="Settings">⚙</button>
+            <div class="panel-header-actions">
+              <button class="minimize-button" type="button" aria-expanded="true" aria-label="Minimize panel" title="Minimize panel">—</button>
+              <button class="settings-button" type="button" aria-expanded="false" aria-label="Open settings" title="Settings">⚙</button>
+            </div>
           </header>
           <div class="summary-card">
             <span class="summary-label">Current game</span>
@@ -375,6 +517,10 @@ export class HexKitOverlay {
               <span><strong>Show in-page panel</strong><small>Keep the HexKit control visible on the game page.</small></span>
             </label>
             <div class="setting-list">${fields}</div>
+            <label class="setting-row">
+              <button class="reset-position-button secondary-button" type="button">Reset panel position</button>
+              <span><strong>Reset panel position</strong><small>Reset the panel to its default position (top-right).</small></span>
+            </label>
             <p class="settings-note">Changes save automatically in this browser profile.</p>
           </div>
         </section>
@@ -409,6 +555,7 @@ export class IntegratedChatPanel {
   private chatMinimizeObserver: MutationObserver | null = null;
   private chatDiscoveryTimer: number | null = null;
   private isMounted: boolean = false;
+  private syncTimer: number | null = null;
 
   constructor(
     private settings: Settings,
@@ -444,11 +591,13 @@ export class IntegratedChatPanel {
     this.switchView("chat"); // Start with chat view
 
     // Auto-mount if setting is enabled and chat container found
-    if (this.settings.integratedChatPanel && this.chatContainer) {
-      this.mount();
-    } else if (!this.chatContainer || !this.virtualScroller) {
-      // Schedule discovery if chat container not found yet
-      this.scheduleChatDiscovery();
+    if (this.settings.integratedChatPanel) {
+      if (this.chatContainer && this.virtualContainer && this.chatBottomContainer) {
+        this.mount();
+      } else {
+        // Schedule discovery if chat container not found yet
+        this.scheduleChatDiscovery();
+      }
     }
   }
 
@@ -466,9 +615,9 @@ export class IntegratedChatPanel {
         if (this.virtualContainer) break;
       }
 
-      // Find the virtual scroller
+      // Find the virtual scroller - try within virtualContainer first, then within chatContainer
       for (const selector of COLONIST_CHAT_SELECTORS.virtualScroller) {
-        this.virtualScroller = this.chatContainer.querySelector<HTMLElement>(selector);
+        this.virtualScroller = this.virtualContainer?.querySelector<HTMLElement>(selector) ?? this.chatContainer.querySelector<HTMLElement>(selector);
         if (this.virtualScroller) break;
       }
 
@@ -563,6 +712,9 @@ export class IntegratedChatPanel {
 
       // Start watching for new chat messages
       this.startChatSync();
+
+      // Also do an immediate re-sync after a short delay (virtual list may render lazily)
+      this.scheduleSync();
     } else if (this.chatContainer) {
       // Fallback: append to chat container
       this.chatContainer.appendChild(this.host);
@@ -572,6 +724,7 @@ export class IntegratedChatPanel {
       if (this.virtualScroller) {
         this.syncChatMessages();
         this.startChatSync();
+        this.scheduleSync();
       }
     } else {
       // Final fallback: body
@@ -587,6 +740,16 @@ export class IntegratedChatPanel {
     }
   }
 
+  private scheduleSync(): void {
+    if (this.syncTimer !== null) return;
+    this.syncTimer = window.setTimeout(() => {
+      this.syncTimer = null;
+      if (this.isMounted && this.currentView === "chat") {
+        this.syncChatMessages();
+      }
+    }, 300);
+  }
+
   private startChatSync(): void {
     if (this.chatSyncObserver) return;
 
@@ -594,11 +757,14 @@ export class IntegratedChatPanel {
     const targets: HTMLElement[] = [];
     if (this.virtualScroller) targets.push(this.virtualScroller);
     if (this.virtualContainer) targets.push(this.virtualContainer);
-    if (targets.length === 0) return;
+    if (targets.length === 0) {
+      console.debug("[HexKit] No virtual scroller/container to watch for chat sync");
+      return;
+    }
 
     this.chatSyncObserver = new MutationObserver(() => {
       if (this.currentView === "chat") {
-        this.syncChatMessages();
+        this.scheduleSync();
       }
     });
 
@@ -609,6 +775,8 @@ export class IntegratedChatPanel {
         characterData: true
       });
     }
+
+    console.debug("[HexKit] Started chat sync observer on", targets.length, "targets");
 
     // Initial sync
     this.syncChatMessages();
@@ -636,23 +804,29 @@ export class IntegratedChatPanel {
   }
 
   private syncChatMessages(): void {
-    if (!this.chatMessagesContainer) return;
+    if (!this.chatMessagesContainer || !this.isMounted) return;
 
     // Check both virtualScroller and virtualContainer for messages
     // (virtualized list might render in either depending on Colonist version)
     const sources = [this.virtualScroller, this.virtualContainer].filter(Boolean) as HTMLElement[];
-    if (sources.length === 0) return;
+    if (sources.length === 0) {
+      console.debug("[HexKit] No virtual scroller/container found for sync");
+      return;
+    }
 
     let messages: NodeListOf<Element> | null = null;
+    let sourceUsed: HTMLElement | null = null;
     for (const source of sources) {
       const found = source.querySelectorAll('[data-index]');
       if (found.length > 0) {
         messages = found;
+        sourceUsed = source;
         break;
       }
     }
 
     if (messages && messages.length > 0) {
+      console.debug("[HexKit] Syncing", messages.length, "chat messages from", sourceUsed?.className);
       this.chatMessagesContainer.innerHTML = "";
       messages.forEach((msg) => {
         const clone = msg.cloneNode(true) as HTMLElement;
@@ -666,8 +840,15 @@ export class IntegratedChatPanel {
 
       // Auto-scroll to bottom for new messages
       this.chatMessagesContainer.scrollTop = this.chatMessagesContainer.scrollHeight;
+
+      // Remove loading placeholder if present
+      const loadingPlaceholder = this.chatMessagesContainer.querySelector(".empty-cell");
+      if (loadingPlaceholder && this.chatMessagesContainer.children.length > 1) {
+        loadingPlaceholder.remove();
+      }
+    } else {
+      console.debug("[HexKit] No chat messages found with [data-index] in virtual scroller/container");
     }
-    // If no messages yet, keep the loading placeholder
   }
 
   unmount(): void {
@@ -793,6 +974,8 @@ export class IntegratedChatPanel {
         diceViewInner.style.maxHeight = "400px";
         diceViewInner.style.minHeight = "0";
       }
+      // Also ensure the parent dice view allows scrolling
+      this.diceView.style.overflow = "hidden";
     }
   }
 
@@ -835,30 +1018,30 @@ export class IntegratedChatPanel {
           <button class="hk-dice-tab" role="tab" aria-selected="false" type="button">🎲 Dice</button>
         </div>
 
-        <div class="hk-chat-view" role="tabpanel" style="display: flex; flex-direction: column; height: 100%;">
-          <div class="hk-chat-messages" style="flex: 1; overflow: auto; padding: 12px; min-height: 200px; max-height: 400px;">
-            <p class="empty-cell" style="text-align: center; padding: 20px;">Loading chat messages...</p>
+        <div class="hk-chat-view" role="tabpanel">
+          <div class="hk-chat-messages">
+            <p class="empty-cell hk-loading-placeholder">Loading chat messages...</p>
           </div>
         </div>
 
-        <div class="hk-dice-view" role="tabpanel" style="display: none; flex-direction: column; height: 100%; min-height: 0; overflow: hidden;">
-          <header class="hk-dice-header" style="flex-shrink: 0;">
+        <div class="hk-dice-view" role="tabpanel" style="display: none;">
+          <header class="hk-dice-header">
             <span>Dice Statistics</span>
             <button class="hk-dice-view-button" type="button" title="Cycle dice view">View: bell curve</button>
           </header>
-          <p class="hk-dice-explanation" style="flex-shrink: 0;">Now = observed count across all tracked players. Expected = total tracked rolls × the standard 2d6 chance for that sum.</p>
-          <div class="hk-dice-view-inner" style="flex: 1; overflow: auto; min-height: 0; padding: 0 12px;"></div>
+          <p class="hk-dice-explanation">Now = observed count across all tracked players. Expected = total tracked rolls × the standard 2d6 chance for that sum.</p>
+          <div class="hk-dice-view-inner"></div>
 
           <div class="hk-player-luck" hidden>
             <div class="hk-section-header">End-Game Luck</div>
-            <div class="hk-player-luck-body" style="display: flex; flex-direction: column; gap: 6px; max-height: 200px; overflow: auto;"></div>
+            <div class="hk-player-luck-body"></div>
           </div>
 
-          <div class="hk-actions" style="flex-shrink: 0; padding: 0 12px;">
+          <div class="hk-actions">
             <button class="hk-action hk-finalize" type="button">Finalize Game</button>
             <button class="hk-action hk-reset" type="button">Reset Data</button>
           </div>
-          <p class="hk-status" style="flex-shrink: 0; padding: 8px 12px 0;">Ready</p>
+          <p class="hk-status">Ready</p>
         </div>
       </div>
     `;
@@ -917,15 +1100,22 @@ const INTEGRATED_STYLES = `
     box-shadow: 0 2px 4px rgba(0,0,0,0.1);
   }
 
+  .hk-view-tabs {
+    display: flex;
+    background: var(--colonist-beige);
+    border-bottom: 1px solid var(--colonist-border);
+    padding: 4px;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
   .hk-chat-view,
   .hk-dice-view {
     flex: 1;
-    overflow: auto;
-    padding: 12px;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    min-height: 250px;
+    min-height: 0;
   }
 
   .hk-dice-header {
@@ -935,6 +1125,8 @@ const INTEGRATED_STYLES = `
     font-weight: 700;
     font-size: 12px;
     color: var(--colonist-muted);
+    flex-shrink: 0;
+    padding: 0 12px;
   }
 
   .hk-dice-view-button {
@@ -957,12 +1149,15 @@ const INTEGRATED_STYLES = `
     color: var(--colonist-muted);
     line-height: 1.4;
     margin: 0;
+    flex-shrink: 0;
+    padding: 0 12px;
   }
 
   .hk-dice-view-inner {
     flex: 1;
-    max-height: 250px;
     overflow: auto;
+    min-height: 0;
+    padding: 0 12px;
   }
 
   .hk-section-header {
@@ -970,6 +1165,8 @@ const INTEGRATED_STYLES = `
     font-size: 12px;
     color: var(--colonist-muted);
     margin-bottom: 8px;
+    flex-shrink: 0;
+    padding: 0 12px;
   }
 
   .hk-player-luck-body {
@@ -978,6 +1175,7 @@ const INTEGRATED_STYLES = `
     gap: 6px;
     max-height: 200px;
     overflow: auto;
+    padding: 0 12px;
   }
 
   .luck-row {
@@ -1701,7 +1899,10 @@ const STYLES = `
     width: min(340px, calc(100vw - 32px));
   }
 
-  .panel-header, .settings-heading { align-items: center; display: flex; justify-content: space-between; padding: 16px 18px 12px; }
+  .panel-header { align-items: center; display: flex; justify-content: space-between; padding: 16px 18px 12px; cursor: grab; }
+  .panel-header-actions { display: flex; align-items: center; gap: 8px; }
+  .minimize-button { background: transparent; border: 0; border-radius: 8px; color: var(--hexkit-muted); font-size: 18px; height: 32px; width: 32px; display: flex; align-items: center; justify-content: center; line-height: 1; }
+  .minimize-button:hover, .minimize-button:focus-visible { background: var(--hexkit-surface); color: var(--hexkit-text); outline: none; }
   .eyebrow { color: var(--hexkit-accent); font-size: 10px; font-weight: 800; letter-spacing: .16em; margin: 0 0 4px; }
   h1, h2 { font-size: 18px; letter-spacing: -.02em; margin: 0; }
   h2 { font-size: 16px; }
@@ -1776,6 +1977,13 @@ const STYLES = `
   .settings-note { color: var(--hexkit-muted); font-size: 10px; margin: 5px 14px 0; }
   .compact .panel { width: min(300px, calc(100vw - 32px)); }
   [data-panel-disabled="true"] .panel { display: none; }
+
+  /* Minimized panel state */
+  .panel.minimized > *:not(.panel-header) { display: none; }
+  .panel.minimized { border-radius: 18px; }
+
+  /* Reset position button in settings */
+  .setting-row button.reset-position-button { margin-right: 10px; }
 
   @media (max-width: 480px) {
     .root { inset: 10px 10px auto auto; }
