@@ -256,7 +256,11 @@ export class HexKitOverlay {
     this.diceLegend.hidden = !settings.showDeviation;
 
     for (const [key, input] of this.featureInputs) {
-      input.checked = settings[key];
+      // featureInputs only contains boolean settings (checkboxes)
+      const value = settings[key];
+      if (typeof value === "boolean") {
+        input.checked = value;
+      }
     }
 
     if (this.latestStats) {

@@ -62,14 +62,16 @@ export function sanitizeSettings(value: unknown): Settings {
   const settings = { ...DEFAULT_SETTINGS };
 
   for (const key of BOOLEAN_KEYS) {
-    if (typeof candidate[key] === "boolean") {
-      settings[key] = candidate[key];
+    const value = candidate[key];
+    if (typeof value === "boolean") {
+      (settings as Record<string, unknown>)[key] = value;
     }
   }
 
   for (const key of NUMBER_KEYS) {
-    if (typeof candidate[key] === "number" && Number.isFinite(candidate[key])) {
-      settings[key] = candidate[key];
+    const value = candidate[key];
+    if (typeof value === "number" && Number.isFinite(value)) {
+      (settings as Record<string, unknown>)[key] = value;
     }
   }
 
@@ -117,10 +119,10 @@ export function subscribeToSettings(listener: (settings: Partial<Settings>) => v
   const hasChrome = typeof chrome === "object" && chrome !== null;
   const storage = hasChrome ? (chrome as unknown as { storage?: { onChanged?: { addListener: (listener: (changes: Record<string, { newValue: unknown }>, areaName: string) => void) => void; removeListener: (listener: (changes: Record<string, { newValue: unknown }>, areaName: string) => void) => void } } }).storage : undefined;
   if (!hasChrome || !storage?.onChanged) {
-    return () => undefined;
+    return () => { /* noop */ };
   }
 
-  const handleChange: (changes: Record<string, { newValue: unknown }>, areaName: string) => void = (changes, areaName) => {
+  const handleChange = (changes: Record<string, { newValue: unknown }>, areaName: string): void => {
     if (areaName !== "sync") {
       return;
     }
@@ -129,7 +131,7 @@ export function subscribeToSettings(listener: (settings: Partial<Settings>) => v
     for (const key of BOOLEAN_KEYS) {
       const change = changes[key];
       if (change && typeof change.newValue === "boolean") {
-        patch[key] = change.newValue;
+        (patch as Record<string, unknown>)[key] = change.newValue;
       }
     }
 
@@ -139,5 +141,5 @@ export function subscribeToSettings(listener: (settings: Partial<Settings>) => v
   };
 
   storage.onChanged.addListener(handleChange);
-  return () => storage.onChanged?.removeListener(handleChange);
+  return () => { storage.onChanged?.removeListener(handleChange); void 0; };
 }
