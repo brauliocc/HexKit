@@ -9,11 +9,16 @@ const CARD_ENUM_TO_RESOURCE: Record<string, string> = {
   "5": "ore",
 };
 
+// Trade observer selectors - expanded to catch Colonist's trade UI
 const TRADE_SELECTORS = [
   "[class*='tradeContainer' i]",
+  "[class*='tradeOffer' i]",
+  "[class*='trade-offer' i]",
+  "[data-testid*='trade' i]",
+  "[class*='gameTradeOffers' i]",
+  "[class*='tradeDialog' i]",
   "[data-trade-id]",
   "[data-offer-id]",
-  "[data-testid*='trade' i]",
   "[aria-label*='trade' i]",
 ];
 
