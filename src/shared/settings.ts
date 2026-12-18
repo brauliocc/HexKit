@@ -12,7 +12,6 @@ export type Settings = {
   showObservedCounts: boolean;
   showExpectedCounts: boolean;
   showDeviation: boolean;
-  integratedChatPanel: boolean;
   turnTimerEnabled: boolean;
   panelX: number;
   panelY: number;
@@ -31,7 +30,6 @@ export const DEFAULT_SETTINGS: Settings = {
   showObservedCounts: true,
   showExpectedCounts: true,
   showDeviation: true,
-  integratedChatPanel: false,
   turnTimerEnabled: true,
   panelX: -1, // -1 means not set (auto-position)
   panelY: -1,
@@ -50,7 +48,6 @@ const BOOLEAN_KEYS: Array<keyof Settings> = [
   "showObservedCounts",
   "showExpectedCounts",
   "showDeviation",
-  "integratedChatPanel",
   "turnTimerEnabled",
   "panelMinimized",
 ];

@@ -455,12 +455,16 @@ export function parseWantsToGiveRow(row: HTMLElement): { offered: ResourceMap; r
 }
 
 export function findLatestTradeLogRow(root: ParentNode): HTMLElement | null {
-  const rows = Array.from(root.querySelectorAll<HTMLElement>("div, li, p"))
+  const matches = Array.from(root.querySelectorAll<HTMLElement>("div, li, p"))
     .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"))
     .filter((el) => /wants to give/i.test(el.textContent ?? ""))
-    .filter((el) => el.querySelectorAll("img").length > 0)
-    .sort((a, b) => (a.textContent ?? "").length - (b.textContent ?? "").length);
-  // Smallest matching element = the row itself; latest in document order.
+    .filter((el) => el.querySelectorAll("img").length > 0);
+  // Minimal rows only: drop ancestors that contain another matching row.
+  // (Previous version sorted by size and took the last = whole log
+  // container, counting every resource img in the log as one offer.)
+  const rows = matches.filter(
+    (el) => !matches.some((other) => other !== el && el.contains(other)),
+  );
   return rows.length ? rows[rows.length - 1] : null;
 }
 

@@ -13,7 +13,6 @@ A Chrome and Edge Manifest V3 extension for quality-of-life improvements on Colo
 - **Theme-Aware**: Matches Colonist's light/dark theme via CSS variables
 - **Shadow DOM**: Style isolation prevents conflicts with Colonist UI
 
-### Integrated Chat Panel (IntegratedChatPanel)
 - **Embeds in Colonist Chat UI**: Mounts inside Colonist's chat container and hides the virtual scroller; Colonist's chat input stays visible and usable below the panel
 - **Chat/Dice/Turn Timer Tab Switching**: Toggle between chat messages, dice statistics, and turn timing
 - **Chat Message Sync**: MutationObserver watches `[data-index]` items in virtual scroller/container
@@ -65,7 +64,6 @@ src/
 │   ├── index.ts                 # Main entry point, coordinates all features
 │   ├── dom-discovery.ts         # Finds dice history, chat container, game end signals
 │   └── ui/
-│       └── overlay.ts           # HexKitOverlay & IntegratedChatPanel (main UI)
 ├── features/
 │   ├── dice/
 │   │   ├── tracker.ts           # DiceTracker with MutationObserver
@@ -116,8 +114,6 @@ type Settings = {
   showExpectedCounts: boolean;
   showDeviation: boolean;
   
-  // Integrated chat panel + turn timer
-  integratedChatPanel: boolean;    // Embed in Colonist chat UI
   turnTimerEnabled: boolean;       // Track per-turn time
   
   // Panel position persistence
@@ -237,8 +233,6 @@ fullScreenButton, FullScreenButton, fullscreen-button, data-testid*="fullscreen"
    - Click minimize (—) → content hides, button becomes □
    - Click expand (□) → content shows, button becomes —
    - Settings → "Reset panel position" → returns to top-right
-4. **Integrated Chat Panel**:
-   - Settings → enable "Integrated chat panel"
    - Panel mounts inside Colonist chat above the chat input (input stays usable); on pages without a chat container it waits instead of mounting to the page body
    - Chat tab shows messages, scrollable
    - Dice tab shows statistics, all views scrollable
@@ -268,7 +262,6 @@ HexKit only requests `storage` and access to supported Colonist.io hostnames (`c
 ## Troubleshooting
 
 ### Chat not loading messages
-- The integrated panel only mounts when a Colonist chat container exists (in a game); it does not appear on the homepage/lobby
 - Virtual scroller may use different class names - update `COLONIST_CHAT_SELECTORS`
 - Periodic sync (2s) should catch lazy-loaded messages
 
@@ -292,7 +285,6 @@ HexKit only requests `storage` and access to supported Colonist.io hostnames (`c
 
 When continuing work:
 1. Run `npm test` and `npm run build` to verify current state
-2. Check `src/content/ui/overlay.ts` for IntegratedChatPanel and HexKitOverlay
 3. Check `src/features/trades/parser.ts` for trade selectors
 4. Check `src/shared/settings.ts` for settings schema
 5. Colonist DOM changes frequently - always verify selectors against live game

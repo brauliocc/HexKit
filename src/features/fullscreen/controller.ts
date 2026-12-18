@@ -52,7 +52,12 @@ export class FullscreenController {
         return attempt(index + 1);
       }
       return Promise.resolve(result)
-        .then(() => this.listener(this.isActive()))
+        .then(() => {
+          if (!document.fullscreenElement) {
+            throw new Error("request resolved but fullscreenElement is null");
+          }
+          this.listener(true);
+        })
         .catch((error: unknown) => {
           errors.push(error instanceof Error ? `${error.name}: ${error.message}` : String(error));
           return attempt(index + 1);

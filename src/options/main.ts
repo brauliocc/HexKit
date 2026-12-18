@@ -16,7 +16,6 @@ const fields: Array<{ key: keyof Settings; label: string; description: string }>
   { key: "showObservedCounts", label: "Show observed counts", description: "Show how many times each sum has appeared across tracked rolls." },
   { key: "showExpectedCounts", label: "Show expected counts", description: "Show expected appearances and theoretical chance for each sum." },
   { key: "showDeviation", label: "Show deviation indicators", description: "Show above-normal, average, or below-normal status and the difference." },
-  { key: "integratedChatPanel", label: "Integrated chat panel", description: "Embed HexKit inside the Colonist chat panel (matches Colonist theme)." },
   { key: "turnTimerEnabled", label: "Turn timer", description: "Track how long each player takes per turn." },
 ];
 

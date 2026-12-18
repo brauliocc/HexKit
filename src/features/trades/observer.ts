@@ -97,11 +97,19 @@ export class TradeObserver {
       const inventory = parseInventory(document);
       const acceptEl = findByTooltip(this.root, "Accept Trade") ?? findAcceptButton(this.root);
       const affordable = isAcceptAffordable(acceptEl);
+      const fmt = (m: Record<string, number>) =>
+        Object.entries(m).map(([r, q]) => `${q} ${r}`).join(", ") || "nothing";
+      if (detail) {
+        const have = Object.entries(detail.requested)
+          .map(([r, q]) => `${r}:${inventory?.[r] ?? 0}/${q}`).join(" ");
+        this.listener(`Trade parsed: gives ${fmt(detail.offered)} for ${fmt(detail.requested)}; you have ${have}.`, false);
+      }
       if (decline && detail && !inventory && affordable === false) {
-        // Accept is pale = unaffordable, even if inventory unreadable.
         this.processed.add(fingerprint);
-        decline.click();
-        this.listener("Requested resources unavailable (accept disabled).", true);
+        const closed = await this.clickDeclineVerified(decline);
+        this.listener(closed
+          ? "Requested resources unavailable (accept disabled)."
+          : "Decline click did not close the trade panel.", closed);
         return;
       }
       if (!decline || !detail || !inventory) {
@@ -122,8 +130,8 @@ export class TradeObserver {
       });
       this.processed.add(fingerprint);
       if (decision.shouldReject) {
-        decline.click();
-        this.listener(decision.reason, true);
+        const closed = await this.clickDeclineVerified(decline);
+        this.listener(closed ? decision.reason : "Decline click did not close the trade panel.", closed);
       } else {
         // Affordable: leave the offer open for the player; just close detail.
         this.closeDetail();
@@ -131,6 +139,17 @@ export class TradeObserver {
     } finally {
       this.busy = false;
     }
+  }
+
+  private async clickDeclineVerified(decline: HTMLElement): Promise<boolean> {
+    let current: HTMLElement | null = decline;
+    for (let depth = 0; depth < 4 && current; depth++) {
+      current.click();
+      await sleep(500);
+      if (!findTradePanel(this.root) && !findPromptElement(this.root, "Answer Trade")) return true;
+      current = current.parentElement;
+    }
+    return !findTradePanel(this.root);
   }
 
   private closeDetail(): void {

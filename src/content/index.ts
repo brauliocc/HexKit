@@ -7,7 +7,7 @@ import type { DiceStats } from "../features/dice/types";
 import type { TurnTimerStats } from "../features/turn-timer/types";
 import { loadSettings, sanitizeSettings, saveSettings, subscribeToSettings, type Settings } from "../shared/settings";
 import { findDiceHistoryRoot, findGameEndSignal, hasVisibleGameEndText } from "./dom-discovery";
-import { HexKitOverlay, IntegratedChatPanel } from "./ui/overlay";
+import { HexKitOverlay } from "./ui/overlay";
 import { detectPromptState } from "../shared/prompt";
 import { isTypingTarget, shouldOverrideFullscreenKey } from "../shared/keyboard";
 
@@ -28,75 +28,9 @@ async function start(): Promise<void> {
   let finalized = false;
   const fullscreen = new FullscreenController();
 
-  // Integrated chat panel (optional)
-  let integratedPanel: IntegratedChatPanel | null = null;
-  const maybeMountIntegratedPanel = (): void => {
-    if (settings.integratedChatPanel && !integratedPanel) {
-      integratedPanel = new IntegratedChatPanel(settings, async (patch) => {
-        settings = await saveSettings(patch);
-        overlay.update(settings);
-        integratedPanel?.update(settings);
-        maybeMountIntegratedPanel();
-      },
-      () => {
-        tracker?.reset();
-        turnTimerTracker?.reset();
-        latestStats = null;
-        finalized = false;
-        overlay.setPlayerLuck([], false);
-        overlay.setStatus("HexKit dice data was reset. (Colonist/other extensions\u2019 dice widgets are separate and unchanged.)");
-        integratedPanel?.setPlayerLuck([], false);
-        integratedPanel?.setStatus("Current-game dice data was reset.");
-      },
-      () => {
-        finalized = true;
-        overlay.setPlayerLuck(latestStats?.players ?? []);
-        overlay.setStatus(latestStats ? "Game finalized. Player luck is based on recorded rolls." : "No dice rolls were recorded for this game.");
-        integratedPanel?.setPlayerLuck(latestStats?.players ?? []);
-        integratedPanel?.setStatus(latestStats ? "Game finalized. Player luck is based on recorded rolls." : "No dice rolls were recorded for this game.");
-      },
-      () => {
-        if (!settings.fullscreenEnabled) {
-          overlay.setStatus("Fullscreen is disabled in settings.");
-          integratedPanel?.setStatus("Fullscreen is disabled in settings.");
-          return;
-        }
-
-        void fullscreen.toggle().catch((error: unknown) => {
-          const message = error instanceof Error ? error.message : "Fullscreen could not be enabled.";
-          overlay.setStatus(message);
-          integratedPanel?.setStatus(message);
-        });
-      },
-      (mounted) => {
-        overlay.setStatus(mounted
-          ? "Integrated chat panel mounted in Colonist chat."
-          : "Integrated chat panel: waiting for Colonist chat to appear…");
-      });
-      integratedPanel.mount();
-      // A panel created mid-game starts empty; push the current stats so the
-      // dice tab is not blank until the next roll.
-      if (latestStats) {
-        integratedPanel.setDiceStats(latestStats);
-        integratedPanel.setPlayerLuck(latestStats.players, finalized);
-      }
-    } else if (settings.integratedChatPanel && integratedPanel) {
-      // First enable must mount immediately. Previously creation happened
-      // only via the storage subscription and a deferred/failed mount was
-      // never retried until an enable/disable cycle recreated the panel.
-      integratedPanel.update(settings);
-      integratedPanel.mount();
-    } else if (!settings.integratedChatPanel && integratedPanel) {
-      integratedPanel.unmount();
-      integratedPanel = null;
-    }
-  };
-
   const overlay = new HexKitOverlay(settings, async (patch) => {
     settings = await saveSettings(patch);
     overlay.update(settings);
-    integratedPanel?.update(settings);
-    maybeMountIntegratedPanel();
   },
   () => {
     tracker?.reset();
@@ -105,15 +39,11 @@ async function start(): Promise<void> {
     finalized = false;
     overlay.setPlayerLuck([], false);
     overlay.setStatus("HexKit dice data was reset. (Colonist/other extensions\u2019 dice widgets are separate and unchanged.)");
-    integratedPanel?.setPlayerLuck([], false);
-    integratedPanel?.setStatus("Current-game dice data was reset.");
   },
   () => {
     finalized = true;
     overlay.setPlayerLuck(latestStats?.players ?? []);
     overlay.setStatus(latestStats ? "Game finalized. Player luck is based on recorded rolls." : "No dice rolls were recorded for this game.");
-    integratedPanel?.setPlayerLuck(latestStats?.players ?? []);
-    integratedPanel?.setStatus(latestStats ? "Game finalized. Player luck is based on recorded rolls." : "No dice rolls were recorded for this game.");
   },
   () => {
     if (!settings.fullscreenEnabled) {
@@ -129,11 +59,9 @@ async function start(): Promise<void> {
 
   fullscreen.setListener((active) => {
     overlay.setFullscreenState(active);
-    integratedPanel?.setFullscreenState(active);
   });
   overlay.mount();
   overlay.setFullscreenState(fullscreen.isActive());
-  maybeMountIntegratedPanel();
   const handleFullscreenChange = (): void => fullscreen.handleFullscreenChange();
   document.addEventListener("fullscreenchange", handleFullscreenChange);
 
@@ -193,7 +121,6 @@ async function start(): Promise<void> {
 
     tradeObserver = new TradeObserver(document.body, (message, rejected) => {
       overlay.setStatus(rejected ? `Trade auto-rejected. ${message}` : message);
-      integratedPanel?.setStatus(rejected ? `Trade auto-rejected. ${message}` : message);
     });
     tradeObserver.start();
   };
@@ -209,7 +136,6 @@ async function start(): Promise<void> {
     if (!historyRoot || historyRoot === trackedRoot) {
       if (!historyRoot) {
         overlay.setStatus("Waiting for a game — dice tracking starts when a game feed appears.");
-        integratedPanel?.setStatus("Waiting for a game — dice tracking starts when a game feed appears.");
       }
       return;
     }
@@ -221,7 +147,6 @@ async function start(): Promise<void> {
       trackedRoot = historyRoot;
       tracker.retarget(historyRoot);
       overlay.setStatus("Tracking dice rolls in this game.");
-      integratedPanel?.setStatus("Tracking dice rolls in this game.");
       return;
     }
 
@@ -230,24 +155,19 @@ async function start(): Promise<void> {
     latestStats = null;
     finalized = false;
     overlay.setPlayerLuck([], false);
-    integratedPanel?.setPlayerLuck([], false);
     trackedRoot = historyRoot;
     if (trackedGameUrl !== window.location.href) {
       savedRollEvents = [];
     }
     trackedGameUrl = window.location.href;
     overlay.setStatus("Tracking dice rolls in this game.");
-    integratedPanel?.setStatus("Tracking dice rolls in this game.");
     tracker = new DiceTracker(historyRoot, (stats, event) => {
       latestStats = stats;
       overlay.setDiceStats(stats);
-      integratedPanel?.setDiceStats(stats);
       if (finalized && settings.playerLuckEnabled) {
         overlay.setPlayerLuck(stats.players, true);
-        integratedPanel?.setPlayerLuck(stats.players, true);
       } else if (!finalized && settings.playerLuckEnabled) {
         overlay.setPlayerLuck(stats.players, false);
-        integratedPanel?.setPlayerLuck(stats.players, false);
       }
     });
     if (savedRollEvents.length > 0 && trackedGameUrl === window.location.href) {
@@ -268,7 +188,6 @@ async function start(): Promise<void> {
     // Use document.body as the root to observe for turn changes
     turnTimerTracker = new TurnTimerTracker(document.body, (stats: TurnTimerStats) => {
       overlay.setTurnTimerStats(stats);
-      integratedPanel?.setTurnTimerStats?.(stats);
     });
     turnTimerTracker.start();
   };
@@ -304,8 +223,6 @@ async function start(): Promise<void> {
       finalized = true;
       overlay.setPlayerLuck(latestStats?.players ?? [], true);
       overlay.setStatus("Game ended. Player luck is based on recorded rolls.");
-      integratedPanel?.setPlayerLuck(latestStats?.players ?? [], true);
-      integratedPanel?.setStatus("Game ended. Player luck is based on recorded rolls.");
     }
   };
 
@@ -316,8 +233,7 @@ async function start(): Promise<void> {
     discoveryTimer = window.setTimeout(() => {
       discoveryTimer = undefined;
       // Chat expansion rebuilds chat DOM (header removed, textbox appears):
-      // retry integrated mount on mutation, not only on settings toggle.
-      maybeMountIntegratedPanel();
+      // retry discovery on mutation.
       const promptState = document.body ? detectPromptState(document.body) : null;
       if (promptState) overlay.setSummaryState(promptState);
       attachTracker();
@@ -337,8 +253,6 @@ async function start(): Promise<void> {
   const unsubscribe = subscribeToSettings((changedSettings) => {
     settings = sanitizeSettings({ ...settings, ...changedSettings });
     overlay.update(settings);
-    integratedPanel?.update(settings);
-    maybeMountIntegratedPanel();
     scheduleDiscovery();
   });
 
@@ -366,7 +280,6 @@ async function start(): Promise<void> {
     stopTurnTimerTracker();
     stopAutoRollTracker();
     stopTradeObserver();
-    integratedPanel?.unmount();
     document.removeEventListener("fullscreenchange", handleFullscreenChange);
     document.removeEventListener("keydown", handleFullscreenKey, true);
     themeObserver.disconnect();

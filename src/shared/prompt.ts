@@ -48,6 +48,6 @@ export function detectPromptState(root: ParentNode): string | null {
   if (rolling) return `${rolling[1]} is rolling`;
   const turn = text.match(/([A-Za-z0-9_]+)(?:'s| is having a)? turn/i);
   if (/your turn/i.test(text)) return "Your Turn";
-  if (turn && !/your/i.test(turn[1])) return `${turn[1]}'s turn`;
+  if (turn && !/^(your|next|the|a)$/i.test(turn[1])) return `${turn[1]}'s turn`;
   return null;
 }
