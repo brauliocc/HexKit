@@ -8,6 +8,8 @@ import type { TurnTimerStats } from "../features/turn-timer/types";
 import { loadSettings, sanitizeSettings, saveSettings, subscribeToSettings, type Settings } from "../shared/settings";
 import { findDiceHistoryRoot, findGameEndSignal, hasVisibleGameEndText } from "./dom-discovery";
 import { HexKitOverlay, IntegratedChatPanel } from "./ui/overlay";
+import { detectPromptState } from "../shared/prompt";
+import { isTypingTarget, shouldOverrideFullscreenKey } from "../shared/keyboard";
 
 const SUPPORTED_HOSTS = new Set(["colonist.io", "www.colonist.io"]);
 
@@ -134,6 +136,22 @@ async function start(): Promise<void> {
   maybeMountIntegratedPanel();
   const handleFullscreenChange = (): void => fullscreen.handleFullscreenChange();
   document.addEventListener("fullscreenchange", handleFullscreenChange);
+
+  // F key override: Colonist maps F to its member-paywall fullscreen.
+  // Active only when both fullscreen control and override are enabled
+  // (same semantics as overriding Colonist's fullscreen button).
+  const handleFullscreenKey = (event: KeyboardEvent): void => {
+    if (!settings.fullscreenEnabled || !settings.overrideFullscreenButton) return;
+    if (!shouldOverrideFullscreenKey(event, isTypingTarget(event.target))) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void fullscreen.toggle()
+      .then(() => overlay.setStatus(document.fullscreenElement ? "Fullscreen on (F)." : "Fullscreen off (F)."))
+      .catch((error: unknown) => {
+        overlay.setStatus(error instanceof Error ? error.message : "Fullscreen could not be enabled.");
+      });
+  };
+  document.addEventListener("keydown", handleFullscreenKey, true);
 
   let trackedRoot: HTMLElement | null = null;
   let trackedGameUrl = "";
@@ -297,6 +315,11 @@ async function start(): Promise<void> {
     }
     discoveryTimer = window.setTimeout(() => {
       discoveryTimer = undefined;
+      // Chat expansion rebuilds chat DOM (header removed, textbox appears):
+      // retry integrated mount on mutation, not only on settings toggle.
+      maybeMountIntegratedPanel();
+      const promptState = document.body ? detectPromptState(document.body) : null;
+      if (promptState) overlay.setSummaryState(promptState);
       attachTracker();
       attachTurnTimer();
       attachAutoRoll();
@@ -345,6 +368,7 @@ async function start(): Promise<void> {
     stopTradeObserver();
     integratedPanel?.unmount();
     document.removeEventListener("fullscreenchange", handleFullscreenChange);
+    document.removeEventListener("keydown", handleFullscreenKey, true);
     themeObserver.disconnect();
     discoveryObserver.disconnect();
   }, { once: true });

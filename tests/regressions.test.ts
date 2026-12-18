@@ -136,3 +136,83 @@ describe("live-game fixes (Edge bot game 2026-12-18)", () => {
     expect(tracker.getEvents().map((e) => e.total)).toEqual([7, 9, 10]);
   });
 });
+
+import { mergeRollSequences } from "../src/features/dice/stream";
+import { matchesPrompt } from "../src/shared/prompt";
+import { pickDeclineByGeometry } from "../src/features/trades/parser";
+
+describe("DOM inspection fixes (Edge #trade8314)", () => {
+  it("virtualized log: shrink/scroll/restore never loses or duplicates rolls", () => {
+    const all = ["a:7:3+4", "b:9:4+5", "c:10:5+5", "d:12:6+6", "e:8:4+4", "f:7:2+5"];
+    let recorded = mergeRollSequences([], all.slice(0, 4));
+    expect(recorded).toHaveLength(4);
+    // Chat expanded: only last 2 rows in DOM
+    recorded = mergeRollSequences(recorded, all.slice(2, 4));
+    expect(recorded).toHaveLength(4);
+    // Scroll recreates rows
+    recorded = mergeRollSequences(recorded, all.slice(0, 4));
+    expect(recorded).toHaveLength(4);
+    // New rolls append
+    recorded = mergeRollSequences(recorded, all.slice(2, 6));
+    expect(recorded).toEqual(all);
+    // Identical duplicate roll by same player still counts when it extends
+    recorded = mergeRollSequences(recorded, ["e:8:4+4", "f:7:2+5", "f:7:2+5"]);
+    expect(recorded).toHaveLength(7);
+  });
+
+  it("prompt bar matching: title and text+timer, not buttons", () => {
+    expect(matchesPrompt("Roll Dice00:29", null, "Roll Dice")).toBe(true);
+    expect(matchesPrompt("Roll Dice 00:29", null, "Roll Dice")).toBe(true);
+    expect(matchesPrompt("", "Roll Dice", "Roll Dice")).toBe(true);
+    expect(matchesPrompt("Answer Trade", "Answer Trade", "Answer Trade")).toBe(true);
+    expect(matchesPrompt("Roll Dice please", null, "Roll Dice")).toBe(false);
+  });
+
+  it("decline is second-rightmost unnamed clickable in trade panel", () => {
+    const rects = [
+      { id: "pencil", x: 700, width: 32 },
+      { id: "decline-x", x: 750, width: 32 },
+      { id: "accept-check", x: 800, width: 32 },
+    ];
+    expect(pickDeclineByGeometry(rects)?.id).toBe("decline-x");
+    expect(pickDeclineByGeometry([rects[0]])).toBeNull();
+  });
+
+  it("concatenated NAMErolled row with dice images parses", () => {
+    expect(parseRollWithDiceImages("ship1094rolled", [4, 1])).toMatchObject({
+      playerName: "ship1094",
+      total: 5,
+      dice: [4, 1],
+    });
+  });
+});
+
+import { shouldOverrideFullscreenKey, shouldSpaceRoll, isTypingTarget } from "../src/shared/keyboard";
+
+describe("keyboard controls (F fullscreen, Space roll)", () => {
+  it("F override: plain f/F only, no modifiers, not while typing", () => {
+    expect(shouldOverrideFullscreenKey({ key: "f" }, false)).toBe(true);
+    expect(shouldOverrideFullscreenKey({ key: "F" }, false)).toBe(true);
+    expect(shouldOverrideFullscreenKey({ key: "f" }, true)).toBe(false);
+    expect(shouldOverrideFullscreenKey({ key: "f", ctrlKey: true }, false)).toBe(false);
+    expect(shouldOverrideFullscreenKey({ key: "f", metaKey: true }, false)).toBe(false);
+    expect(shouldOverrideFullscreenKey({ key: "f", repeat: true }, false)).toBe(false);
+    expect(shouldOverrideFullscreenKey({ key: "p" }, false)).toBe(false);
+  });
+
+  it("space roll only on confirmed Roll Dice prompt, never typing/end-turn", () => {
+    const base = { rollPromptPresent: true, endTurnPromptPresent: false, typing: false, autoRollEnabled: true };
+    expect(shouldSpaceRoll(base)).toBe(true);
+    expect(shouldSpaceRoll({ ...base, typing: true })).toBe(false);
+    expect(shouldSpaceRoll({ ...base, rollPromptPresent: false })).toBe(false);
+    expect(shouldSpaceRoll({ ...base, endTurnPromptPresent: true })).toBe(false);
+    expect(shouldSpaceRoll({ ...base, autoRollEnabled: false })).toBe(false);
+  });
+
+  it("typing target detection covers inputs and contentEditable", () => {
+    expect(isTypingTarget({ tagName: "INPUT" } as unknown as EventTarget)).toBe(true);
+    expect(isTypingTarget({ tagName: "TEXTAREA" } as unknown as EventTarget)).toBe(true);
+    expect(isTypingTarget({ tagName: "DIV", isContentEditable: true } as unknown as EventTarget)).toBe(true);
+    expect(isTypingTarget(null)).toBe(false);
+  });
+});

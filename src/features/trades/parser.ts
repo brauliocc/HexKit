@@ -302,6 +302,28 @@ export function classifyTradeSectionLabel(text: string): "requested" | "offered"
  * without labels we return null (fail closed) rather than guessing direction.
  */
 export function parseTradeDetail(root: ParentNode): { requested: ResourceMap; offered: ResourceMap } | null {
+  // Real panel: "NAME gives [icons] for [icons]" — icons before "for" are
+  // offered to you, icons after are requested from you.
+  const panel = findTradePanel(root);
+  if (panel) {
+    const forEl = Array.from(panel.querySelectorAll<HTMLElement>("div, span"))
+      .find((el) => (el.textContent ?? "").trim().toLowerCase() === "for");
+    if (forEl) {
+      const offered: ResourceMap = {};
+      const requested: ResourceMap = {};
+      for (const img of Array.from(panel.querySelectorAll<HTMLImageElement>("img"))) {
+        const resource = resourceFromString(`${img.alt} ${img.src} ${img.title}`);
+        if (!resource) continue;
+        const holder = img.parentElement;
+        const countText = holder?.querySelector<HTMLElement>("[class*='count' i]")?.textContent ?? holder?.textContent ?? "";
+        const nums = countText.replace(/[^0-9]/g, " ").trim().split(/\s+/).filter(Boolean);
+        const quantity = nums.length ? Number(nums[nums.length - 1]) : 1;
+        const target = (forEl.compareDocumentPosition(img) & Node.DOCUMENT_POSITION_FOLLOWING) ? requested : offered;
+        target[resource] = (target[resource] ?? 0) + (Number.isFinite(quantity) && quantity > 0 ? quantity : 1);
+      }
+      if (Object.keys(requested).length > 0) return { requested, offered };
+    }
+  }
   let requested: ResourceMap = {};
   let offered: ResourceMap = {};
   const sections = Array.from(root.querySelectorAll<HTMLElement>("div, section, li"))
@@ -330,5 +352,68 @@ export function parseInventory(doc: Document): ResourceMap | null {
     const icons = parseResourceIcons(candidate);
     if (Object.keys(icons).length > 0) return icons;
   }
-  return fromKnown;
+  return parseBottomBarInventory(doc) ?? fromKnown;
+}
+
+/** Pure geometry pick: in the trade panel footer, accept is rightmost,
+ *  decline is second-rightmost unnamed clickable. */
+export function pickDeclineByGeometry<T extends { x: number; width: number }>(rects: T[]): T | null {
+  if (rects.length < 2) return null;
+  const sorted = [...rects].sort((a, b) => (b.x + b.width) - (a.x + a.width));
+  return sorted[1];
+}
+
+export function findTradePanel(root: ParentNode): HTMLElement | null {
+  const candidates = Array.from(root.querySelectorAll<HTMLElement>("div, section"))
+    .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"))
+    .filter((el) => {
+      const text = el.textContent ?? "";
+      return /\bgives\b/i.test(text) && /\bfor\b/i.test(text) &&
+        Object.keys(parseResourceIcons(el)).length >= 1;
+    })
+    .sort((a, b) => (a.textContent ?? "").length - (b.textContent ?? "").length);
+  return candidates[0] ?? null;
+}
+
+/**
+ * Decline control has no text/aria name (blue X icon div). Locate unnamed
+ * small clickables inside the trade panel and pick by geometry.
+ */
+export function findDeclineByGeometry(root: ParentNode): HTMLElement | null {
+  const panel = findTradePanel(root);
+  if (!panel) return null;
+  const clickables = Array.from(panel.querySelectorAll<HTMLElement>("button, [role='button'], div, span, canvas, img"))
+    .filter((el) => (el.textContent ?? "").trim() === "")
+    .map((el) => ({ el, rect: el.getBoundingClientRect() }))
+    .filter(({ rect }) => rect.width >= 16 && rect.width <= 80 && rect.height >= 16 && rect.height <= 80)
+    .filter(({ el }) => !Array.from(el.children).some((c) => {
+      const r = c.getBoundingClientRect();
+      return r.width >= 16 && r.width <= 80;
+    }));
+  const picked = pickDeclineByGeometry(clickables.map(({ el, rect }) => ({ el, x: rect.x, width: rect.width })));
+  return picked?.el ?? null;
+}
+
+/** Own inventory: resource icons with counts in the bottom bar. */
+export function parseBottomBarInventory(doc: Document): ResourceMap | null {
+  const vh = doc.defaultView?.innerHeight ?? 0;
+  const result: ResourceMap = {};
+  const images = Array.from(doc.querySelectorAll<HTMLImageElement>("img"))
+    .filter((img) => !img.closest("#hexkit-overlay-host, #hexkit-integrated-host"))
+    .filter((img) => resourceFromString(`${img.alt} ${img.title}`))
+    .filter((img) => {
+      const r = img.getBoundingClientRect();
+      return r.width > 0 && (vh === 0 || r.bottom > vh * 0.72);
+    });
+  for (const img of images) {
+    const resource = resourceFromString(`${img.alt} ${img.title}`)!;
+    const holder = img.parentElement;
+    const countText = holder?.querySelector<HTMLElement>("[class*='count' i]")?.textContent ?? holder?.textContent ?? "";
+    const nums = countText.replace(/[^0-9]/g, " ").trim().split(/\s+/).filter(Boolean);
+    const quantity = nums.length ? Number(nums[nums.length - 1]) : 1;
+    if (Number.isFinite(quantity) && quantity >= 0 && quantity < 30) {
+      result[resource] = Math.max(result[resource] ?? 0, quantity);
+    }
+  }
+  return Object.keys(result).length > 0 ? result : null;
 }

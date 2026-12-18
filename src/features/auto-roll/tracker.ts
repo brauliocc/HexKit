@@ -1,6 +1,8 @@
 import type { AutoRollListener, AutoRollEvent, AutoRollStats } from "./types";
 import { findRollDiceButton, isRollButtonEnabled, shouldAutoRoll, getCurrentUserName } from "./parser";
 import { findActivePlayer } from "../turn-timer/parser";
+import { clickPromptWithAncestors, findPromptElement } from "../../shared/prompt";
+import { dispatchSpaceKey, isTypingTarget, shouldSpaceRoll } from "../../shared/keyboard";
 
 /**
  * AutoRollTracker - automatically rolls dice when it's the user's turn
@@ -118,7 +120,30 @@ export class AutoRollTracker {
     }
 
     try {
-      rollButton.click();
+      // Primary: Spacebar (Colonist's Roll Dice shortcut). Guarded to a
+      // confirmed Roll Dice prompt (Space is also End Turn) and never
+      // while typing in chat. Synthetic keys may be ignored or shortcuts
+      // may be Off in Colonist settings, so verify and fall back to click.
+      let gone = false;
+      if (shouldSpaceRoll({
+        rollPromptPresent: findPromptElement(this.root, "Roll Dice") !== null,
+        endTurnPromptPresent: false,
+        typing: isTypingTarget(document.activeElement),
+        autoRollEnabled: true,
+      })) {
+        dispatchSpaceKey(document);
+        await new Promise((resolve) => window.setTimeout(resolve, 450));
+        gone = !findPromptElement(this.root, "Roll Dice");
+      }
+      if (!gone) {
+        gone = await clickPromptWithAncestors(this.root, "Roll Dice", rollButton);
+      }
+      if (!gone) {
+        // Prompt still present: don't count as rolled; retry next poll
+        // after cooldown so we don't hammer clicks.
+        this.lastRollTime = now;
+        return;
+      }
       this.lastRollTime = now;
       this.totalAutoRolls++;
       this.emitEvent({ type: "rolled", timestamp: now, playerName: this.currentUserName ?? "you" });

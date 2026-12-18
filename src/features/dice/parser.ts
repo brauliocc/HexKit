@@ -62,7 +62,7 @@ export function parseRollWithDiceImages(
   source: RollSource = "chat",
 ): ParsedRoll | null {
   const normalized = text.replace(/\s+/g, " ").trim();
-  const playerMatch = normalized.match(/^(.+?)\s+rolled\b/i);
+  const playerMatch = normalized.match(/^(.+?)\s*rolled\b/i);
   return playerMatch && isPlausiblePlayerName(playerMatch[1])
     ? makeParsedRoll(playerMatch[1], dice[0] + dice[1], dice, source, "high", normalized)
     : null;

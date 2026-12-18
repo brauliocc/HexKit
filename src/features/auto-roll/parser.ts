@@ -1,4 +1,5 @@
 import { findActivePlayer } from "../turn-timer/parser";
+import { findPromptElement } from "../../shared/prompt";
 
 // Selectors for the roll dice button in Colonist
 const ROLL_DICE_BUTTON_SELECTORS = [
@@ -19,6 +20,8 @@ export function findRollDiceButton(root: HTMLElement): HTMLElement | null {
   // selectors (auto-roll never fired in a real game). Colonist only shows
   // this control on your own turn, so its visible+enabled presence is the
   // turn signal.
+  const prompt = findPromptElement(root, "Roll Dice");
+  if (prompt) return prompt;
   const clickables = Array.from(
     root.querySelectorAll<HTMLElement>('button, [role="button"], div, span'),
   ).filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"));

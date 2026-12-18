@@ -1,6 +1,9 @@
 import { evaluateTrade } from "./policy";
+import { findPromptElement, clickPromptWithAncestors } from "../../shared/prompt";
 import {
   findAcceptButton,
+  findDeclineByGeometry,
+  findTradePanel,
   findAnswerTradeButtons,
   findDeclineButton,
   findTradeElements,
@@ -57,8 +60,10 @@ export class TradeObserver {
       return;
     }
 
-    // Real Colonist flow: an "Answer Trade" button opens a detail view.
-    const answerButtons = findAnswerTradeButtons(this.root);
+    // Real Colonist flow: "Answer Trade" prompt-bar control; trade panel
+    // auto-opens top-center with unnamed X/check icon controls.
+    const prompt = findPromptElement(this.root, "Answer Trade");
+    const answerButtons = prompt ? [prompt] : findAnswerTradeButtons(this.root);
     for (const button of answerButtons) {
       const fingerprint = this.offerFingerprint(button);
       if (this.processed.has(fingerprint)) continue;
@@ -76,11 +81,14 @@ export class TradeObserver {
   private async handleAnswerTrade(button: HTMLElement, fingerprint: string): Promise<void> {
     this.busy = true;
     try {
-      button.click();
-      await sleep(700);
-      const decline = findDeclineButton(this.root);
+      // Panel may already be open; only click Answer Trade if no panel yet.
+      if (!findTradePanel(this.root)) {
+        await clickPromptWithAncestors(this.root, "Answer Trade", button);
+        await sleep(700);
+      }
+      const decline = findDeclineButton(this.root) ?? findDeclineByGeometry(this.root);
       const accept = findAcceptButton(this.root);
-      if (!decline || !accept) {
+      if (!decline) {
         this.noticeUnparsed();
         return;
       }

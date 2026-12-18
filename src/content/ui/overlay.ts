@@ -31,7 +31,7 @@ const FEATURE_LABELS: Array<{ key: keyof Settings; label: string; description: s
   { key: "diceTrackingEnabled", label: "Dice statistics", description: "Track visible game rolls and compare them with the 2d6 distribution." },
   { key: "playerLuckEnabled", label: "Player luck", description: "Show current player roll stats during game and final summary at game end." },
   { key: "fullscreenEnabled", label: "Fullscreen control", description: "Show a browser fullscreen control inside the page." },
-  { key: "overrideFullscreenButton", label: "Override fullscreen button", description: "Replace Colonist's fullscreen button with browser native fullscreen (bypasses member popup)." },
+  { key: "overrideFullscreenButton", label: "Override fullscreen button", description: "Replace Colonist's fullscreen button and F key with browser native fullscreen (bypasses member popup)." },
   { key: "autoRejectTrades", label: "Auto-reject trades", description: "Reject incoming trades only when the requested resources are unavailable." },
   { key: "autoRollDice", label: "Auto-roll dice", description: "Automatically roll the dice when it is your turn. Disabled by default." },
   { key: "compactMode", label: "Compact panel", description: "Use a smaller in-page panel footprint." },
@@ -358,6 +358,11 @@ export class HexKitOverlay {
         this.colonistFullscreenObserver.observe(document.body, { childList: true, subtree: true });
       }
     }
+  }
+
+  setSummaryState(state: string): void {
+    const el = this.shadow.querySelector<HTMLElement>(".summary-state");
+    if (el) el.textContent = state;
   }
 
   setStatus(message: string): void {
