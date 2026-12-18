@@ -40,12 +40,14 @@ export async function clickPromptWithAncestors(
 }
 
 export function detectPromptState(root: ParentNode): string | null {
-  for (const label of ["Roll Dice", "Place Settlement", "Place Robber", "Answer Trade", "Your Turn"]) {
+  for (const label of ["Discard Cards", "Roll Dice", "Place Settlement", "Place Robber", "Answer Trade"]) {
     if (findPromptElement(root, label)) return label;
   }
   const text = (root as HTMLElement).innerText ?? "";
   const rolling = text.match(/([A-Za-z0-9_]+) is rolling dice/);
   if (rolling) return `${rolling[1]} is rolling`;
+  const turn = text.match(/([A-Za-z0-9_]+)(?:'s| is having a)? turn/i);
   if (/your turn/i.test(text)) return "Your Turn";
+  if (turn && !/your/i.test(turn[1])) return `${turn[1]}'s turn`;
   return null;
 }

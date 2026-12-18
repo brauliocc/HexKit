@@ -87,16 +87,12 @@ export class TradeObserver {
         await sleep(700);
       }
       const decline = findDeclineButton(this.root) ?? findDeclineByGeometry(this.root);
-      const accept = findAcceptButton(this.root);
-      if (!decline) {
-        this.noticeUnparsed();
-        return;
-      }
       const detail = parseTradeDetail(this.root);
       const inventory = parseInventory(document);
-      if (!detail || !inventory) {
-        // Fail closed: close the detail view without accepting/declining.
-        this.noticeUnparsed();
+      if (!decline || !detail || !inventory) {
+        // Fail closed, but say which stage failed so live debugging is fast.
+        const stage = !detail ? "offer details" : !inventory ? "your inventory" : "decline button";
+        this.noticeUnparsed(stage);
         this.closeDetail();
         return;
       }
@@ -130,11 +126,11 @@ export class TradeObserver {
     close?.click();
   }
 
-  private noticeUnparsed(): void {
+  private noticeUnparsed(stage = "offer"): void {
     const now = Date.now();
-    if (now - this.lastUnparsedNotice > 30000) {
+    if (now - this.lastUnparsedNotice > 15000) {
       this.lastUnparsedNotice = now;
-      this.listener("Trade detected but HexKit couldn't parse it — left open for you.", false);
+      this.listener(`Trade detected but HexKit couldn't parse ${stage} — left open for you.`, false);
     }
   }
 }

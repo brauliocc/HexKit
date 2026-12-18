@@ -216,3 +216,11 @@ describe("keyboard controls (F fullscreen, Space roll)", () => {
     expect(isTypingTarget(null)).toBe(false);
   });
 });
+
+describe("re-test fixes (27c1c32)", () => {
+  it("resource alt casing from live panel parses", () => {
+    expect(resourceFromString("Grain")).toBe("grain");
+    expect(resourceFromString("Ore")).toBe("ore");
+    expect(resourceFromString("Lumber")).toBe("lumber");
+  });
+});

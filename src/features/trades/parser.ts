@@ -307,7 +307,8 @@ export function parseTradeDetail(root: ParentNode): { requested: ResourceMap; of
   const panel = findTradePanel(root);
   if (panel) {
     const forEl = Array.from(panel.querySelectorAll<HTMLElement>("div, span"))
-      .find((el) => (el.textContent ?? "").trim().toLowerCase() === "for");
+      .filter((el) => /(^|\s)for(\s|$)/i.test((el.textContent ?? "").trim()))
+      .sort((a, b) => (a.textContent ?? "").length - (b.textContent ?? "").length)[0];
     if (forEl) {
       const offered: ResourceMap = {};
       const requested: ResourceMap = {};
@@ -368,7 +369,7 @@ export function findTradePanel(root: ParentNode): HTMLElement | null {
     .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"))
     .filter((el) => {
       const text = el.textContent ?? "";
-      return /\bgives\b/i.test(text) && /\bfor\b/i.test(text) &&
+      return /\b(gives|wants|offers)\b/i.test(text) && /\bfor\b/i.test(text) &&
         Object.keys(parseResourceIcons(el)).length >= 1;
     })
     .sort((a, b) => (a.textContent ?? "").length - (b.textContent ?? "").length);
@@ -385,10 +386,10 @@ export function findDeclineByGeometry(root: ParentNode): HTMLElement | null {
   const clickables = Array.from(panel.querySelectorAll<HTMLElement>("button, [role='button'], div, span, canvas, img"))
     .filter((el) => (el.textContent ?? "").trim() === "")
     .map((el) => ({ el, rect: el.getBoundingClientRect() }))
-    .filter(({ rect }) => rect.width >= 16 && rect.width <= 80 && rect.height >= 16 && rect.height <= 80)
-    .filter(({ el }) => !Array.from(el.children).some((c) => {
+    .filter(({ rect }) => rect.width >= 14 && rect.width <= 120 && rect.height >= 14 && rect.height <= 120)
+    .filter(({ el, rect }) => !Array.from(el.children).some((c) => {
       const r = c.getBoundingClientRect();
-      return r.width >= 16 && r.width <= 80;
+      return r.width >= 14 && r.width < rect.width && r.height >= 14;
     }));
   const picked = pickDeclineByGeometry(clickables.map(({ el, rect }) => ({ el, x: rect.x, width: rect.width })));
   return picked?.el ?? null;
@@ -403,7 +404,7 @@ export function parseBottomBarInventory(doc: Document): ResourceMap | null {
     .filter((img) => resourceFromString(`${img.alt} ${img.title}`))
     .filter((img) => {
       const r = img.getBoundingClientRect();
-      return r.width > 0 && (vh === 0 || r.bottom > vh * 0.72);
+      return r.width > 0 && (vh === 0 || r.bottom > vh * 0.6);
     });
   for (const img of images) {
     const resource = resourceFromString(`${img.alt} ${img.title}`)!;

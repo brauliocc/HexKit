@@ -228,7 +228,8 @@ export class HexKitOverlay {
     // Constrain to viewport
     const panelRect = this.panel.getBoundingClientRect();
     const maxX = window.innerWidth - panelRect.width;
-    const maxY = window.innerHeight - panelRect.height;
+    const maxY = Math.max(0, window.innerHeight - 160);
+    this.panel.style.maxHeight = `calc(100dvh - ${Math.max(0, Math.min(newY, maxY)) + 16}px)`;
 
     const constrainedX = Math.max(0, Math.min(newX, maxX));
     const constrainedY = Math.max(0, Math.min(newY, maxY));
@@ -362,7 +363,13 @@ export class HexKitOverlay {
 
   setSummaryState(state: string): void {
     const el = this.shadow.querySelector<HTMLElement>(".summary-state");
-    if (el) el.textContent = state;
+    if (el && el.textContent !== state) {
+      el.textContent = state;
+      // Clear stale subtext from the previous state.
+      if (/integrated chat panel/i.test(this.status.textContent ?? "") === false) {
+        this.status.textContent = "";
+      }
+    }
   }
 
   setStatus(message: string): void {
@@ -912,6 +919,7 @@ export class IntegratedChatPanel {
     const targets: HTMLElement[] = [];
     if (this.virtualScroller) targets.push(this.virtualScroller);
     if (this.virtualContainer) targets.push(this.virtualContainer);
+    if (targets.length === 0 && this.chatContainer) targets.push(this.chatContainer);
     if (targets.length === 0) {
       return;
     }
@@ -961,10 +969,11 @@ export class IntegratedChatPanel {
 
     // Check both virtualScroller and virtualContainer for messages
     // (virtualized list might render in either depending on Colonist version)
-    const sources = [this.virtualScroller, this.virtualContainer].filter(Boolean) as HTMLElement[];
-    if (sources.length === 0) {
+    const sources = [this.virtualScroller, this.virtualContainer, this.chatContainer].filter(Boolean) as HTMLElement[];
+    if (sources.length === 0 && !document.querySelector("[data-index]")) {
       return;
     }
+    if (sources.length === 0) sources.push(document.body);
 
     let messages: NodeListOf<Element> | null = null;
     let sourceUsed: HTMLElement | null = null;
@@ -997,7 +1006,14 @@ export class IntegratedChatPanel {
       if (loadingPlaceholder && this.chatMessagesContainer.children.length > 1) {
         loadingPlaceholder.remove();
       }
-    } else {
+    } else if (this.chatContainer) {
+      const rows = Array.from(this.chatContainer.children)
+        .filter((el) => el !== this.host && (el.textContent ?? "").trim().length > 0);
+      if (rows.length > 0) {
+        this.chatMessagesContainer.innerHTML = rows
+          .map((el) => `<div class="hk-chat-row">${escapeText((el.textContent ?? "").trim())}</div>`)
+          .join("");
+      }
     }
   }
 
@@ -1319,6 +1335,8 @@ const INTEGRATED_STYLES = `
     min-height: 0;
   }
 
+   .hk-view-tabs { max-width: 100%; overflow: hidden; }
+  .hk-view-tabs button { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; padding: 6px 2px; }
   .hk-view-tabs {
     display: flex;
     background: var(--colonist-beige);
@@ -2079,7 +2097,7 @@ function renderTableView(
     const cells = [`<th scope=\"row\">${stat.total}</th>`];
     if (showObserved) {
       const ratio = stat.expected > 0 ? (stat.observed / stat.expected).toFixed(2) : "—";
-      cells.push(`<td><span class=\"cell-indicator\"><span class=\"status-dot status-${stat.status}\"></span>${stat.observed}<span class=\"ratio-label\">(${ratio})</span></span></td>`);
+      cells.push(`<td><span class=\"cell-indicator\"><span class=\"status-dot status-${stat.status}\"></span>${stat.observed}${showDeviation ? `<span class=\"ratio-label\">(${ratio})</span>` : ""}</span></td>`);
     }
     if (showExpected) {
       cells.push(`<td>${formatExpected(stat.expected)}</td><td>${formatPercent(stat.probability)}</td>`);
@@ -2283,6 +2301,7 @@ const STYLES = `
   }
 
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   button, input { font: inherit; }
   button { cursor: pointer; }
 
