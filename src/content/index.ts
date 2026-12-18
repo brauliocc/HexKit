@@ -1,7 +1,9 @@
 import { FullscreenController } from "../features/fullscreen/controller";
 import { DiceTracker } from "../features/dice/tracker";
 import { TradeObserver } from "../features/trades/observer";
+import { TurnTimerTracker } from "../features/turn-timer";
 import type { DiceStats } from "../features/dice/types";
+import type { TurnTimerStats } from "../features/turn-timer/types";
 import { loadSettings, sanitizeSettings, saveSettings, subscribeToSettings, type Settings } from "../shared/settings";
 import { findDiceHistoryRoot, findGameEndSignal, hasVisibleGameEndText } from "./dom-discovery";
 import { HexKitOverlay, IntegratedChatPanel } from "./ui/overlay";
@@ -18,6 +20,7 @@ async function start(): Promise<void> {
   const initialSettings = await loadSettings();
   let settings: Settings = initialSettings;
   let tracker: DiceTracker | null = null;
+  let turnTimerTracker: TurnTimerTracker | null = null;
   let tradeObserver: TradeObserver | null = null;
   let latestStats: DiceStats | null = null;
   let finalized = false;
@@ -122,6 +125,11 @@ async function start(): Promise<void> {
     trackedRoot = null;
   };
 
+  const stopTurnTimerTracker = (): void => {
+    turnTimerTracker?.stop();
+    turnTimerTracker = null;
+  };
+
   const stopTradeObserver = (): void => {
     tradeObserver?.stop();
     tradeObserver = null;
@@ -172,16 +180,36 @@ async function start(): Promise<void> {
       if (event) {
         console.debug("[HexKit] New dice event:", event.playerName, event.total, event.dice);
       }
-      if (finalized && settings.endGameLuckEnabled) {
-        overlay.setPlayerLuck(stats.players);
-        integratedPanel?.setPlayerLuck(stats.players);
+      if (finalized && settings.playerLuckEnabled) {
+        overlay.setPlayerLuck(stats.players, true);
+        integratedPanel?.setPlayerLuck(stats.players, true);
+      } else if (!finalized && settings.playerLuckEnabled) {
+        overlay.setPlayerLuck(stats.players, false);
+        integratedPanel?.setPlayerLuck(stats.players, false);
       }
     });
     tracker.start();
   };
 
+  const attachTurnTimer = (): void => {
+    if (!settings.turnTimerEnabled) {
+      stopTurnTimerTracker();
+      return;
+    }
+    if (turnTimerTracker) {
+      return;
+    }
+
+    // Use document.body as the root to observe for turn changes
+    turnTimerTracker = new TurnTimerTracker(document.body, (stats: TurnTimerStats) => {
+      overlay.setTurnTimerStats(stats);
+      integratedPanel?.setTurnTimerStats?.(stats);
+    });
+    turnTimerTracker.start();
+  };
+
   const maybeFinalizeGame = (): void => {
-    if (!settings.endGameLuckEnabled || finalized) {
+    if (!settings.playerLuckEnabled || finalized) {
       return;
     }
 
@@ -190,9 +218,9 @@ async function start(): Promise<void> {
     if (signal || text) {
       console.debug("[HexKit] Game end detected - signal:", !!signal, "text:", !!text);
       finalized = true;
-      overlay.setPlayerLuck(latestStats?.players ?? []);
+      overlay.setPlayerLuck(latestStats?.players ?? [], true);
       overlay.setStatus("Game ended. Player luck is based on recorded rolls.");
-      integratedPanel?.setPlayerLuck(latestStats?.players ?? []);
+      integratedPanel?.setPlayerLuck(latestStats?.players ?? [], true);
       integratedPanel?.setStatus("Game ended. Player luck is based on recorded rolls.");
     }
   };
@@ -204,12 +232,14 @@ async function start(): Promise<void> {
     discoveryTimer = window.setTimeout(() => {
       discoveryTimer = undefined;
       attachTracker();
+      attachTurnTimer();
       attachTradeObserver();
       maybeFinalizeGame();
     }, 150);
   };
 
   attachTracker();
+  attachTurnTimer();
   attachTradeObserver();
   maybeFinalizeGame();
 
@@ -235,6 +265,7 @@ async function start(): Promise<void> {
   window.addEventListener("pagehide", () => {
     unsubscribe();
     stopTracker();
+    stopTurnTimerTracker();
     stopTradeObserver();
     integratedPanel?.unmount();
     document.removeEventListener("fullscreenchange", handleFullscreenChange);

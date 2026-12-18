@@ -1,4 +1,6 @@
 import type { DiceStats, DiceStatus, PlayerLuck } from "../../features/dice/types";
+import type { TurnTimerStats, PlayerTurnStats } from "../../features/turn-timer/types";
+import { formatDuration, formatDurationPrecise } from "../../features/turn-timer/statistics";
 import type { Settings } from "../../shared/settings";
 
 export type SettingsPatchHandler = (patch: Partial<Settings>) => void | Promise<void>;
@@ -37,7 +39,7 @@ const TRADE_OBSERVER_SELECTORS = [
 
 const FEATURE_LABELS: Array<{ key: keyof Settings; label: string; description: string }> = [
   { key: "diceTrackingEnabled", label: "Dice statistics", description: "Track visible game rolls and compare them with the 2d6 distribution." },
-  { key: "endGameLuckEnabled", label: "End-game luck", description: "Show a per-player roll summary when a game ends." },
+  { key: "playerLuckEnabled", label: "Player luck", description: "Show current player roll stats during game and final summary at game end." },
   { key: "fullscreenEnabled", label: "Fullscreen control", description: "Show a browser fullscreen control inside the page." },
   { key: "overrideFullscreenButton", label: "Override fullscreen button", description: "Replace Colonist's fullscreen button with browser native fullscreen (bypasses member popup)." },
   { key: "autoRejectTrades", label: "Auto-reject trades", description: "Reject incoming trades only when the requested resources are unavailable." },
@@ -45,8 +47,8 @@ const FEATURE_LABELS: Array<{ key: keyof Settings; label: string; description: s
   { key: "showObservedCounts", label: "Show observed counts", description: "Show how many times each sum has appeared across tracked rolls." },
   { key: "showExpectedCounts", label: "Show expected counts", description: "Show the expected number of appearances for the current roll total." },
   { key: "showDeviation", label: "Show deviation indicators", description: "Show above-normal, average, or below-normal status and the difference." },
-  { key: "showPlayerLuck", label: "Show player luck", description: "Show player names, averages, totals, and luck status at game end." },
   { key: "integratedChatPanel", label: "Integrated chat panel", description: "Embed HexKit inside the Colonist chat panel (matches Colonist theme)." },
+  { key: "turnTimerEnabled", label: "Turn timer", description: "Track how long each player takes per turn." },
 ];
 
 export class HexKitOverlay {
@@ -64,6 +66,10 @@ export class HexKitOverlay {
   private readonly diceLegend: HTMLSpanElement;
   private readonly playerLuckCard: HTMLDivElement;
   private readonly playersTable: HTMLTableSectionElement;
+  private readonly currentLuckContainer: HTMLDivElement;
+  private readonly turnTimerCard: HTMLDivElement;
+  private readonly turnTimerTable: HTMLTableSectionElement;
+  private readonly currentTurnDisplay: HTMLDivElement;
   private readonly fullscreenButton: HTMLButtonElement;
   private readonly toggleButton: HTMLButtonElement;
   private readonly settingsButton: HTMLButtonElement;
@@ -110,6 +116,10 @@ export class HexKitOverlay {
     this.diceLegend = this.shadow.querySelector<HTMLSpanElement>(".dice-legend")!;
     this.playerLuckCard = this.shadow.querySelector<HTMLDivElement>(".player-luck-card")!;
     this.playersTable = this.shadow.querySelector<HTMLTableSectionElement>(".players-table-body")!;
+    this.currentLuckContainer = this.shadow.querySelector<HTMLDivElement>(".current-luck-container")!;
+    this.turnTimerCard = this.shadow.querySelector<HTMLDivElement>(".turn-timer-card")!;
+    this.turnTimerTable = this.shadow.querySelector<HTMLTableSectionElement>(".turn-timer-table-body")!;
+    this.currentTurnDisplay = this.shadow.querySelector<HTMLDivElement>(".current-turn-display")!;
     this.fullscreenButton = this.shadow.querySelector<HTMLButtonElement>(".fullscreen-button")!;
     this.toggleButton = this.shadow.querySelector<HTMLButtonElement>(".toggle-button")!;
     this.settingsButton = this.shadow.querySelector<HTMLButtonElement>(".settings-button")!;
@@ -251,7 +261,9 @@ export class HexKitOverlay {
     this.settings = settings;
     this.root.toggleAttribute("data-panel-disabled", !settings.panelEnabled);
     this.root.classList.toggle("compact", settings.compactMode);
-    this.playerLuckCard.hidden = !settings.endGameLuckEnabled || !settings.showPlayerLuck;
+    this.playerLuckCard.hidden = !settings.playerLuckEnabled;
+    this.currentLuckContainer.hidden = !settings.playerLuckEnabled;
+    this.turnTimerCard.hidden = !settings.turnTimerEnabled;
     this.fullscreenButton.hidden = !settings.fullscreenEnabled;
     this.diceLegend.hidden = !settings.showDeviation;
 
@@ -389,7 +401,8 @@ export class HexKitOverlay {
   }
 
   setPlayerLuck(players: PlayerLuck[], finalized = true): void {
-    this.playerLuckCard.hidden = !finalized || !this.settings.endGameLuckEnabled || !this.settings.showPlayerLuck;
+    // End-game luck card (finalized)
+    this.playerLuckCard.hidden = !finalized || !this.settings.playerLuckEnabled;
     this.playersTable.innerHTML = players.length === 0
       ? `<tr><td class="empty-cell" colspan="4">No player-attributed rolls yet.</td></tr>`
       : players.map((player) => `
@@ -403,6 +416,70 @@ export class HexKitOverlay {
           <td><span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "N/A" : statusLabel(player.status)}</span></td>
         </tr>
       `).join("");
+
+    // Current luck container (shows during game)
+    this.currentLuckContainer.hidden = finalized || !this.settings.playerLuckEnabled;
+    this.currentLuckContainer.innerHTML = players.length === 0
+      ? `<div class="empty-cell">No player-attributed rolls yet.</div>`
+      : players.map((player) => `
+        <div class="luck-row">
+          <strong>${escapeText(player.playerName)}</strong>
+          <span>${player.rolls} rolls</span>
+          <span class="luck-detail">avg ${player.average.toFixed(1)} · Δ ${formatSigned(player.deviation)} · z ${formatScore(player.zScore)}</span>
+          <span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "N/A" : statusLabel(player.status)}</span>
+        </div>
+      `).join("");
+  }
+
+  setTurnTimerStats(stats: TurnTimerStats): void {
+    if (!this.settings.turnTimerEnabled) {
+      this.turnTimerCard.hidden = true;
+      return;
+    }
+    this.turnTimerCard.hidden = false;
+
+    // Current turn display
+    if (stats.currentPlayer && stats.currentTurnStartTime) {
+      const elapsed = Date.now() - stats.currentTurnStartTime;
+      const minutes = Math.floor(elapsed / 60000);
+      const seconds = Math.floor((elapsed % 60000) / 1000);
+      this.currentTurnDisplay.innerHTML = `
+        <div class="current-turn-active">
+          <span class="current-turn-label">Current turn:</span>
+          <strong class="current-turn-player">${escapeText(stats.currentPlayer)}</strong>
+          <span class="current-turn-time">${minutes > 0 ? `${minutes}m ` : ""}${seconds}s</span>
+          <span class="current-turn-number">(Turn #${stats.currentTurnNumber})</span>
+        </div>
+      `;
+    } else {
+      this.currentTurnDisplay.innerHTML = `
+        <div class="current-turn-waiting">
+          <span class="current-turn-label">Waiting for turn data...</span>
+        </div>
+      `;
+    }
+
+    // Player stats table
+    this.turnTimerTable.innerHTML = stats.players.length === 0
+      ? `<tr><td class="empty-cell" colspan="6">No turn data recorded yet.</td></tr>`
+      : stats.players.map((player) => {
+          const isCurrent = player.isCurrentTurn;
+          const rowClass = isCurrent ? "current-turn-row" : "";
+          const avgTime = player.turnsTaken > 0 ? formatDurationPrecise(player.averageTimeMs) : "—";
+          const totalTime = formatDuration(player.totalTimeMs);
+          const minTime = player.turnsTaken > 0 ? formatDurationPrecise(player.minTimeMs) : "—";
+          const maxTime = player.turnsTaken > 0 ? formatDurationPrecise(player.maxTimeMs) : "—";
+          return `
+            <tr class="${rowClass}">
+              <th scope="row">${escapeText(player.playerName)}${isCurrent ? ' <span class="current-badge">●</span>' : ""}</th>
+              <td>${player.turnsTaken}</td>
+              <td>${avgTime}</td>
+              <td>${totalTime}</td>
+              <td>${minTime}</td>
+              <td>${maxTime}</td>
+            </tr>
+          `;
+        }).join("");
   }
 
   setFullscreenState(active: boolean): void {
@@ -503,6 +580,32 @@ export class HexKitOverlay {
               </table>
             </div>
           </div>
+          <div class="current-luck-container" hidden>
+            <div class="dice-card-heading">
+              <div>
+                <span class="summary-label">Current luck</span>
+                <strong>Live player stats</strong>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <div class="current-luck-body"></div>
+            </div>
+          </div>
+          <div class="turn-timer-card" hidden>
+            <div class="dice-card-heading">
+              <div>
+                <span class="summary-label">Turn timer</span>
+                <strong class="current-turn-display">No active turn</strong>
+              </div>
+            </div>
+            <p class="dice-explanation">Time tracked from turn start to dice roll. Current turn updates live.</p>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th scope="col">Player</th><th scope="col">Turns</th><th scope="col">Avg time</th><th scope="col">Total time</th><th scope="col">Min</th><th scope="col">Max</th></tr></thead>
+                <tbody class="turn-timer-table-body"></tbody>
+              </table>
+            </div>
+          </div>
           <div class="panel-actions">
             <button class="secondary-button fullscreen-button" type="button" aria-pressed="false">Fullscreen</button>
             <button class="secondary-button finalize-button" type="button">Finalize game</button>
@@ -538,16 +641,22 @@ export class IntegratedChatPanel {
   private readonly viewTabs: HTMLDivElement;
   private readonly chatTab: HTMLButtonElement;
   private readonly diceTab: HTMLButtonElement;
+  private readonly turnTimerTab: HTMLButtonElement;
   private readonly chatView: HTMLDivElement;
   private readonly diceView: HTMLDivElement;
+  private readonly turnTimerView: HTMLDivElement;
   private readonly diceViewButton: HTMLButtonElement;
   private readonly diceExplanation: HTMLParagraphElement;
   private readonly playerLuckContainer: HTMLDivElement;
+  private readonly currentLuckContainer: HTMLDivElement;
+  private readonly turnTimerContainer: HTMLDivElement;
+  private readonly currentTurnDisplay: HTMLDivElement;
+  private readonly turnTimerTable: HTMLTableSectionElement;
   private readonly status: HTMLParagraphElement;
   private readonly chatMessagesContainer: HTMLDivElement;
   private latestStats: DiceStats | null = null;
   private diceViewMode: DiceViewMode = "bell"; // Default to bell curve
-  private currentView: "chat" | "dice" = "chat";
+  private currentView: "chat" | "dice" | "turn-timer" = "chat";
   private chatContainer: HTMLElement | null = null;
   private virtualContainer: HTMLElement | null = null;
   private virtualScroller: HTMLElement | null = null;
@@ -576,16 +685,23 @@ export class IntegratedChatPanel {
     this.viewTabs = this.host.querySelector<HTMLDivElement>(".hk-view-tabs")!;
     this.chatTab = this.host.querySelector<HTMLButtonElement>(".hk-chat-tab")!;
     this.diceTab = this.host.querySelector<HTMLButtonElement>(".hk-dice-tab")!;
+    this.turnTimerTab = this.host.querySelector<HTMLButtonElement>(".hk-turn-timer-tab")!;
     this.chatView = this.host.querySelector<HTMLDivElement>(".hk-chat-view")!;
     this.diceView = this.host.querySelector<HTMLDivElement>(".hk-dice-view")!;
+    this.turnTimerView = this.host.querySelector<HTMLDivElement>(".hk-turn-timer-view")!;
     this.diceViewButton = this.host.querySelector<HTMLButtonElement>(".hk-dice-view-button")!;
     this.diceExplanation = this.host.querySelector<HTMLParagraphElement>(".hk-dice-explanation")!;
     this.playerLuckContainer = this.host.querySelector<HTMLDivElement>(".hk-player-luck")!;
+    this.currentLuckContainer = this.host.querySelector<HTMLDivElement>(".hk-current-luck")!;
+    this.turnTimerContainer = this.host.querySelector<HTMLDivElement>(".hk-turn-timer-container")!;
+    this.currentTurnDisplay = this.host.querySelector<HTMLDivElement>(".hk-current-turn-display")!;
+    this.turnTimerTable = this.host.querySelector<HTMLTableSectionElement>(".hk-turn-timer-table-body")!;
     this.status = this.host.querySelector<HTMLParagraphElement>(".hk-status")!;
     this.chatMessagesContainer = this.host.querySelector<HTMLDivElement>(".hk-chat-messages")!;
 
     this.chatTab.addEventListener("click", () => this.switchView("chat"));
     this.diceTab.addEventListener("click", () => this.switchView("dice"));
+    this.turnTimerTab.addEventListener("click", () => this.switchView("turn-timer"));
     this.diceViewButton.addEventListener("click", () => this.cycleDiceView());
     this.host.querySelector<HTMLButtonElement>(".hk-reset")!.addEventListener("click", () => this.onReset());
     this.host.querySelector<HTMLButtonElement>(".hk-finalize")!.addEventListener("click", () => this.onFinalize());
@@ -951,41 +1067,63 @@ export class IntegratedChatPanel {
     }
   }
 
-  private switchView(view: "chat" | "dice"): void {
+  private switchView(view: "chat" | "dice" | "turn-timer"): void {
     this.currentView = view;
     this.chatTab.classList.toggle("active", view === "chat");
     this.diceTab.classList.toggle("active", view === "dice");
+    this.turnTimerTab.classList.toggle("active", view === "turn-timer");
     this.chatTab.setAttribute("aria-selected", view === "chat" ? "true" : "false");
     this.diceTab.setAttribute("aria-selected", view === "dice" ? "true" : "false");
+    this.turnTimerTab.setAttribute("aria-selected", view === "turn-timer" ? "true" : "false");
     this.chatView.style.display = view === "chat" ? "flex" : "none";
     this.diceView.style.display = view === "dice" ? "flex" : "none";
+    this.turnTimerView.style.display = view === "turn-timer" ? "flex" : "none";
 
     if (view === "chat") {
       // Sync chat messages when switching to chat view
       this.syncChatMessages();
       // Ensure chat messages container is scrollable
       this.chatMessagesContainer.style.overflow = "auto";
-      this.chatMessagesContainer.style.maxHeight = "400px";
+      this.chatMessagesContainer.style.maxHeight = "none"; // Let flex handle it
     } else if (view === "dice") {
       // Ensure stats are rendered when switching to dice view
       if (this.latestStats) {
         this.renderDiceStats(this.latestStats);
       }
-      // Ensure dice view inner is scrollable
+      // Ensure dice view inner is scrollable - flex layout handles height
       const diceViewInner = this.diceView.querySelector<HTMLDivElement>(".hk-dice-view-inner");
       if (diceViewInner) {
         diceViewInner.style.overflow = "auto";
-        diceViewInner.style.maxHeight = "400px";
         diceViewInner.style.minHeight = "0";
       }
-      // Also ensure the parent dice view allows scrolling
-      this.diceView.style.overflow = "hidden";
+    } else if (view === "turn-timer") {
+      // Turn timer view - stats will be rendered via setTurnTimerStats
+      // Ensure turn timer view inner is scrollable
+      const turnTimerViewInner = this.turnTimerView.querySelector<HTMLDivElement>(".hk-turn-timer-inner");
+      if (turnTimerViewInner) {
+        turnTimerViewInner.style.overflow = "auto";
+        turnTimerViewInner.style.minHeight = "0";
+      }
     }
   }
 
   setPlayerLuck(players: PlayerLuck[], finalized = true): void {
-    this.playerLuckContainer.hidden = !finalized || !this.settings.endGameLuckEnabled || !this.settings.showPlayerLuck;
+    // End-game luck (finalized)
+    this.playerLuckContainer.hidden = !finalized || !this.settings.playerLuckEnabled;
     this.playerLuckContainer.innerHTML = players.length === 0
+      ? `<div class="empty-cell">No player-attributed rolls yet.</div>`
+      : players.map((player) => `
+        <div class="luck-row">
+          <strong>${escapeText(player.playerName)}</strong>
+          <span>${player.rolls} rolls</span>
+          <span class="luck-detail">avg ${player.average.toFixed(1)} · Δ ${formatSigned(player.deviation)} · z ${formatScore(player.zScore)}</span>
+          <span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "N/A" : statusLabel(player.status)}</span>
+        </div>
+      `).join("");
+
+    // Current luck (during game)
+    this.currentLuckContainer.hidden = finalized || !this.settings.playerLuckEnabled;
+    this.currentLuckContainer.innerHTML = players.length === 0
       ? `<div class="empty-cell">No player-attributed rolls yet.</div>`
       : players.map((player) => `
         <div class="luck-row">
@@ -999,6 +1137,59 @@ export class IntegratedChatPanel {
 
   setFullscreenState(active: boolean): void {
     // No fullscreen button in integrated panel
+  }
+
+  setTurnTimerStats(stats: TurnTimerStats): void {
+    if (!this.settings.turnTimerEnabled) {
+      this.turnTimerContainer.hidden = true;
+      this.turnTimerTab.hidden = true;
+      return;
+    }
+    this.turnTimerContainer.hidden = false;
+    this.turnTimerTab.hidden = false;
+
+    // Current turn display
+    if (stats.currentPlayer && stats.currentTurnStartTime) {
+      const elapsed = Date.now() - stats.currentTurnStartTime;
+      const minutes = Math.floor(elapsed / 60000);
+      const seconds = Math.floor((elapsed % 60000) / 1000);
+      this.currentTurnDisplay.innerHTML = `
+        <div class="hk-current-turn-active">
+          <span class="hk-current-turn-label">Current turn:</span>
+          <strong class="hk-current-turn-player">${escapeText(stats.currentPlayer)}</strong>
+          <span class="hk-current-turn-time">${minutes > 0 ? `${minutes}m ` : ""}${seconds}s</span>
+          <span class="hk-current-turn-number">(Turn #${stats.currentTurnNumber})</span>
+        </div>
+      `;
+    } else {
+      this.currentTurnDisplay.innerHTML = `
+        <div class="hk-current-turn-waiting">
+          <span class="hk-current-turn-label">Waiting for turn data...</span>
+        </div>
+      `;
+    }
+
+    // Player stats table
+    this.turnTimerTable.innerHTML = stats.players.length === 0
+      ? `<tr><td class="empty-cell" colspan="6">No turn data recorded yet.</td></tr>`
+      : stats.players.map((player) => {
+          const isCurrent = player.isCurrentTurn;
+          const rowClass = isCurrent ? "hk-current-turn-row" : "";
+          const avgTime = player.turnsTaken > 0 ? formatDurationPrecise(player.averageTimeMs) : "—";
+          const totalTime = formatDuration(player.totalTimeMs);
+          const minTime = player.turnsTaken > 0 ? formatDurationPrecise(player.minTimeMs) : "—";
+          const maxTime = player.turnsTaken > 0 ? formatDurationPrecise(player.maxTimeMs) : "—";
+          return `
+            <tr class="${rowClass}">
+              <th scope="row">${escapeText(player.playerName)}${isCurrent ? ' <span class="hk-current-badge">●</span>' : ""}</th>
+              <td>${player.turnsTaken}</td>
+              <td>${avgTime}</td>
+              <td>${totalTime}</td>
+              <td>${minTime}</td>
+              <td>${maxTime}</td>
+            </tr>
+          `;
+        }).join("");
   }
 
   refreshTheme(): void {
@@ -1020,6 +1211,7 @@ export class IntegratedChatPanel {
         <div class="hk-view-tabs" role="tablist">
           <button class="hk-chat-tab" role="tab" aria-selected="true" type="button">💬 Chat</button>
           <button class="hk-dice-tab" role="tab" aria-selected="false" type="button">🎲 Dice</button>
+          <button class="hk-turn-timer-tab" role="tab" aria-selected="false" type="button" hidden>⏱ Turn Timer</button>
         </div>
 
         <div class="hk-chat-view" role="tabpanel">
@@ -1036,9 +1228,36 @@ export class IntegratedChatPanel {
           <p class="hk-dice-explanation">Now = observed count across all tracked players. Expected = total tracked rolls × the standard 2d6 chance for that sum.</p>
           <div class="hk-dice-view-inner"></div>
 
+          <div class="hk-current-luck" hidden>
+            <div class="hk-section-header">Current Luck</div>
+            <div class="hk-current-luck-body"></div>
+          </div>
+
           <div class="hk-player-luck" hidden>
             <div class="hk-section-header">End-Game Luck</div>
             <div class="hk-player-luck-body"></div>
+          </div>
+
+          <div class="hk-actions">
+            <button class="hk-action hk-finalize" type="button">Finalize Game</button>
+            <button class="hk-action hk-reset" type="button">Reset Data</button>
+          </div>
+          <p class="hk-status">Ready</p>
+        </div>
+
+        <div class="hk-turn-timer-view" role="tabpanel" style="display: none;">
+          <header class="hk-dice-header">
+            <span>Turn Timer</span>
+          </header>
+          <p class="hk-dice-explanation">Time tracked from turn start to dice roll. Current turn updates live.</p>
+          <div class="hk-turn-timer-container" hidden>
+            <div class="hk-current-turn-display hk-current-turn-waiting">Waiting for turn data...</div>
+            <div class="hk-turn-timer-inner">
+              <table>
+                <thead><tr><th scope="col">Player</th><th scope="col">Turns</th><th scope="col">Avg time</th><th scope="col">Total time</th><th scope="col">Min</th><th scope="col">Max</th></tr></thead>
+                <tbody class="hk-turn-timer-table-body"></tbody>
+              </table>
+            </div>
           </div>
 
           <div class="hk-actions">
@@ -1071,6 +1290,7 @@ const INTEGRATED_STYLES = `
     border-bottom: 1px solid var(--colonist-border);
     padding: 4px;
     gap: 4px;
+    flex-shrink: 0;
   }
 
   .hk-chat-tab,
@@ -1104,15 +1324,6 @@ const INTEGRATED_STYLES = `
     box-shadow: 0 2px 4px rgba(0,0,0,0.1);
   }
 
-  .hk-view-tabs {
-    display: flex;
-    background: var(--colonist-beige);
-    border-bottom: 1px solid var(--colonist-border);
-    padding: 4px;
-    gap: 4px;
-    flex-shrink: 0;
-  }
-
   .hk-chat-view,
   .hk-dice-view {
     flex: 1;
@@ -1122,6 +1333,22 @@ const INTEGRATED_STYLES = `
     min-height: 0;
   }
 
+  /* Chat view - messages scroll within */
+  .hk-chat-view {
+    overflow: hidden;
+  }
+  .hk-chat-messages {
+    flex: 1;
+    overflow: auto;
+    min-height: 0;
+    padding: 8px 12px;
+  }
+
+  /* Dice view - fixed header/explanation, scrollable content */
+  .hk-dice-view {
+    display: flex;
+    flex-direction: column;
+  }
   .hk-dice-header {
     display: flex;
     justify-content: space-between;
@@ -1130,7 +1357,8 @@ const INTEGRATED_STYLES = `
     font-size: 12px;
     color: var(--colonist-muted);
     flex-shrink: 0;
-    padding: 0 12px;
+    padding: 8px 12px 4px;
+    border-bottom: 1px solid var(--colonist-border);
   }
 
   .hk-dice-view-button {
@@ -1154,32 +1382,55 @@ const INTEGRATED_STYLES = `
     line-height: 1.4;
     margin: 0;
     flex-shrink: 0;
-    padding: 0 12px;
+    padding: 4px 12px 8px;
   }
 
   .hk-dice-view-inner {
     flex: 1;
     overflow: auto;
     min-height: 0;
-    padding: 0 12px;
+    padding: 0 12px 8px;
   }
 
   .hk-section-header {
     font-weight: 700;
     font-size: 12px;
     color: var(--colonist-muted);
-    margin-bottom: 8px;
+    margin: 0 0 8px 0;
     flex-shrink: 0;
     padding: 0 12px;
   }
 
+  /* Current luck (during game) */
+  .hk-current-luck {
+    flex-shrink: 0;
+    padding: 8px 12px 0;
+    border-top: 1px solid var(--colonist-border);
+  }
+  .hk-current-luck[hidden] { display: none; }
+  .hk-current-luck-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 200px;
+    overflow: auto;
+    padding: 0 12px 8px;
+  }
+
+  /* End-game luck (finalized) */
+  .hk-player-luck {
+    flex-shrink: 0;
+    padding: 8px 12px 0;
+    border-top: 1px solid var(--colonist-border);
+  }
+  .hk-player-luck[hidden] { display: none; }
   .hk-player-luck-body {
     display: flex;
     flex-direction: column;
     gap: 6px;
     max-height: 200px;
     overflow: auto;
-    padding: 0 12px;
+    padding: 0 12px 8px;
   }
 
   .luck-row {
@@ -1221,8 +1472,9 @@ const INTEGRATED_STYLES = `
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-    padding-top: 8px;
+    padding: 8px 12px 0;
     border-top: 1px solid var(--colonist-border);
+    flex-shrink: 0;
   }
 
   .hk-action {
@@ -1247,8 +1499,9 @@ const INTEGRATED_STYLES = `
     font-size: 11px;
     color: var(--colonist-muted);
     margin: 0;
-    padding-top: 8px;
+    padding: 8px 12px 0;
     border-top: 1px solid var(--colonist-border);
+    flex-shrink: 0;
   }
 
   .empty-cell {
@@ -1258,9 +1511,8 @@ const INTEGRATED_STYLES = `
     font-size: 11px;
   }
 
-  /* Table styles for integrated panel */
+  /* ===== Improved Table View (compact, data-dense, color-coded) ===== */
   .hk-dice-view-inner .table-wrap {
-    max-height: 250px;
     overflow: auto;
   }
 
@@ -1273,25 +1525,61 @@ const INTEGRATED_STYLES = `
   .hk-dice-view-inner th,
   .hk-dice-view-inner td {
     border-top: 1px solid var(--colonist-border);
-    padding: 6px 10px;
+    padding: 5px 8px;
     text-align: right;
+    vertical-align: middle;
   }
 
   .hk-dice-view-inner th:first-child,
   .hk-dice-view-inner td:first-child {
     text-align: left;
+    padding-left: 8px;
+  }
+
+  .hk-dice-view-inner th:last-child,
+  .hk-dice-view-inner td:last-child {
+    padding-right: 8px;
   }
 
   .hk-dice-view-inner thead th {
     color: var(--colonist-muted);
     font-size: 9px;
     font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    white-space: nowrap;
+    position: sticky;
+    top: 0;
+    background: var(--colonist-bg);
+    z-index: 1;
   }
+
+  /* Color-coded headers based on column performance */
+  .hk-dice-view-inner thead th.header-above { border-bottom: 2px solid var(--colonist-green); }
+  .hk-dice-view-inner thead th.header-below { border-bottom: 2px solid var(--colonist-red); }
+  .hk-dice-view-inner thead th.header-average { border-bottom: 2px solid var(--colonist-accent); }
 
   .hk-dice-view-inner tbody th {
     font-weight: 700;
     color: var(--colonist-text);
+    font-size: 12px;
   }
+
+  /* Ratio label on bars */
+  .ratio-label {
+    font-size: 9px;
+    color: var(--colonist-muted);
+    margin-left: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Over/under indicator dots in table cells */
+  .cell-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .cell-indicator .status-dot { flex-shrink: 0; }
 
   .status-dot {
     background: var(--colonist-muted);
@@ -1300,63 +1588,94 @@ const INTEGRATED_STYLES = `
     height: 7px;
     vertical-align: middle;
     width: 7px;
+    flex-shrink: 0;
   }
 
   .status-above { background: var(--colonist-green); }
   .status-below { background: var(--colonist-red); }
   .status-average { background: var(--colonist-accent); }
 
-  .delta-value { margin-left: 4px; }
+  .delta-value { margin-left: 4px; font-size: 10px; }
 
-  /* Bar view styles */
-  .bar-legend { align-items: center; color: var(--colonist-muted); display: flex; font-size: 9px; gap: 4px; padding: 0 0 7px; }
-  .bar-key { border-radius: 2px; display: inline-block; height: 7px; width: 14px; }
-  .bar-key.actual { background: var(--colonist-accent); margin-left: 2px; }
-  .bar-key.expected { background: var(--colonist-text); margin-left: 5px; opacity: .65; width: 2px; }
-  .bar-list { display: grid; gap: 5px; padding: 0 0 11px; }
-  .bar-row { align-items: center; display: grid; gap: 6px; grid-template-columns: 18px minmax(0, 1fr) auto; min-height: 15px; }
-  .bar-sum { font-size: 10px; font-weight: 700; }
-  .bar-track { background: var(--colonist-surface-strong); border-radius: 4px; height: 9px; min-width: 0; position: relative; }
-  .bar-fill { border-radius: 4px; display: block; height: 100%; min-width: 2px; }
+  /* ===== Improved Bar View ===== */
+  .bar-legend { align-items: center; color: var(--colonist-muted); display: flex; font-size: 9px; gap: 8px; padding: 0 0 8px; flex-wrap: wrap; }
+  .bar-key { border-radius: 2px; display: inline-block; height: 8px; width: 16px; }
+  .bar-key.actual { background: var(--colonist-accent); }
+  .bar-key.expected { background: var(--colonist-text); opacity: 0.5; width: 2px; }
+  .bar-list { display: grid; gap: 6px; padding: 0 0 8px; }
+  .bar-row { align-items: center; display: grid; gap: 8px; grid-template-columns: 24px minmax(0, 1fr) auto; min-height: 18px; }
+  .bar-sum { font-size: 11px; font-weight: 700; color: var(--colonist-text); width: 24px; text-align: right; }
+  .bar-track { background: var(--colonist-surface-strong); border-radius: 4px; height: 10px; min-width: 0; position: relative; }
+  .bar-fill { border-radius: 4px; display: block; height: 100%; min-width: 2px; transition: width 0.2s ease; }
   .bar-fill.bar-above { background: var(--colonist-green); }
   .bar-fill.bar-below { background: var(--colonist-red); }
   .bar-fill.bar-average, .bar-fill.bar-neutral { background: var(--colonist-accent); }
-  .expected-marker { background: var(--colonist-text); border: 1px solid var(--colonist-bg); border-radius: 1px; height: 13px; position: absolute; top: -2px; transform: translateX(-1px); width: 2px; }
-  .bar-value { color: var(--colonist-muted); font-size: 9px; min-width: 34px; text-align: right; }
+  .expected-marker {
+    background: var(--colonist-text);
+    border: 1px solid var(--colonist-bg);
+    border-radius: 1px;
+    height: 14px;
+    position: absolute;
+    top: -2px;
+    transform: translateX(-50%);
+    width: 2px;
+    z-index: 2;
+    pointer-events: none;
+  }
+  .bar-value { color: var(--colonist-muted); font-size: 10px; min-width: 50px; text-align: right; font-variant-numeric: tabular-nums; }
+  .bar-ratio { font-size: 9px; color: var(--colonist-accent); margin-left: 6px; white-space: nowrap; }
 
-  /* Number view styles */
-  .number-list { display: grid; gap: 4px; padding: 0 0 11px; }
-  .number-row { align-items: center; border-top: 1px solid var(--colonist-border); display: grid; gap: 6px; grid-template-columns: 18px repeat(4, minmax(0, 1fr)); padding: 5px 0; }
-  .number-sum { font-size: 11px; }
-  .number-row span { display: flex; flex-direction: column; min-width: 0; text-align: right; }
-  .number-row b { font-size: 10px; font-weight: 700; }
-  .number-row small { color: var(--colonist-muted); font-size: 8px; margin-top: 1px; }
-  .number-status { align-items: flex-end; }
-  .number-status .status-dot { margin-bottom: 2px; }
+  /* ===== Improved Number View ===== */
+  .number-list { display: grid; gap: 3px; padding: 0 0 8px; }
+  .number-row {
+    align-items: center;
+    border-top: 1px solid var(--colonist-border);
+    display: grid;
+    gap: 6px;
+    grid-template-columns: 24px repeat(3, minmax(0, 1fr)) auto;
+    padding: 6px 0;
+    font-size: 11px;
+  }
+  .number-sum { font-size: 11px; font-weight: 700; color: var(--colonist-text); text-align: right; }
+  .number-row > span { display: flex; flex-direction: column; min-width: 0; text-align: right; }
+  .number-row b { font-size: 11px; font-weight: 700; color: var(--colonist-text); line-height: 1.2; }
+  .number-row small { color: var(--colonist-muted); font-size: 8px; margin-top: 1px; line-height: 1; }
+  .number-status { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+  .number-status .status-dot { margin-bottom: 0; }
 
-  /* Bell curve (horizontal) styles - dataviz compliant */
+  /* ===== Improved Bell Curve View (horizontal bars with proper scaling) ===== */
   .bell-curve-container { display: flex; flex-direction: column; gap: 8px; width: 100%; }
   .bell-legend { display: flex; flex-wrap: wrap; gap: 12px; padding: 4px 0; font-size: 10px; color: var(--colonist-muted); }
   .bell-legend-item { display: flex; align-items: center; gap: 4px; }
-  .bell-legend-color { width: 14px; height: 8px; border-radius: 2px; }
+  .bell-legend-color { width: 16px; height: 8px; border-radius: 2px; }
   .bell-legend-color.observed { background: var(--colonist-accent); }
   .bell-legend-color.expected { background: var(--colonist-text); opacity: 0.65; }
   .bell-legend-color.above { background: var(--colonist-green); }
   .bell-legend-color.average { background: var(--colonist-accent); }
   .bell-legend-color.below { background: var(--colonist-red); }
-  .bell-bars { display: flex; flex-direction: column; gap: 6px; } /* 2px surface gap + 4px visual = 6px */
-  .bell-bar { display: flex; align-items: center; gap: 8px; height: 20px; } /* <= 24px thick per spec */
-  .bell-label { font-weight: 700; font-size: 11px; color: var(--colonist-text); width: 28px; text-align: right; flex-shrink: 0; }
+  .bell-bars { display: flex; flex-direction: column; gap: 4px; }
+  .bell-bar { display: flex; align-items: center; gap: 8px; height: 22px; }
+  .bell-label { font-weight: 700; font-size: 12px; color: var(--colonist-text); width: 32px; text-align: right; flex-shrink: 0; padding-right: 8px; }
   .bell-track { flex: 1; height: 100%; background: var(--colonist-surface-strong); border-radius: 4px; position: relative; overflow: hidden; min-width: 0; }
-  /* Observed fill - grows from baseline (left), 4px rounded data-end */
-  .bell-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; border-top-right-radius: 4px; border-bottom-right-radius: 4px; }
+  /* Observed fill - grows from left, rounded right end */
+  .bell-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; border-top-right-radius: 4px; border-bottom-right-radius: 4px; transition: width 0.3s ease; }
   .bell-fill-observed { opacity: 0.95; }
   .bell-fill-observed.status-above { background: var(--colonist-green); }
   .bell-fill-observed.status-below { background: var(--colonist-red); }
   .bell-fill-observed.status-average, .bell-fill-observed.status-neutral { background: var(--colonist-accent); }
   /* Expected marker - thin line at expected position */
-  .bell-fill-expected { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--colonist-text); opacity: 0.7; pointer-events: none; }
-  .bell-value { font-size: 10px; color: var(--colonist-muted); min-width: 50px; text-align: right; font-variant-numeric: tabular-nums; }
+  .bell-fill-expected { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--colonist-text); opacity: 0.8; pointer-events: none; z-index: 3; }
+  .bell-value { font-size: 10px; color: var(--colonist-muted); min-width: 60px; text-align: right; font-variant-numeric: tabular-nums; padding-left: 8px; }
+  .bell-ratio { font-size: 9px; color: var(--colonist-accent); margin-left: 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+  /* Loading placeholder */
+  .hk-loading-placeholder {
+    animation: pulse 1.5s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 0.5; }
+    50% { opacity: 1; }
+  }
 
   .integrated-title {
     font-weight: 800;
@@ -1572,6 +1891,138 @@ const INTEGRATED_STYLES = `
   .number-row small { color: var(--colonist-muted); font-size: 8px; margin-top: 1px; }
   .number-status { align-items: flex-end; }
   .number-status .status-dot { margin-bottom: 2px; }
+
+  /* Turn timer tab */
+  .hk-turn-timer-tab {
+    flex: 1;
+    padding: 10px 12px;
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    color: var(--colonist-muted);
+    font-weight: 600;
+    font-size: 13px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  .hk-turn-timer-tab:hover {
+    background: var(--colonist-beige-dark);
+    color: var(--colonist-text);
+  }
+
+  .hk-turn-timer-tab.active {
+    background: var(--colonist-bg);
+    color: var(--colonist-accent);
+    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+  }
+
+  .hk-turn-timer-view,
+  .hk-dice-view {
+    flex: 1;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .hk-turn-timer-view {
+    overflow: hidden;
+  }
+
+  .hk-turn-timer-view .hk-dice-explanation {
+    font-size: 10px;
+    color: var(--colonist-muted);
+    line-height: 1.4;
+    margin: 0;
+    flex-shrink: 0;
+    padding: 0 12px;
+  }
+
+  .hk-current-turn-active {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    background: var(--colonist-accent-soft);
+    border-radius: 8px;
+    margin: 0 12px 8px;
+  }
+
+  .hk-current-turn-label {
+    font-size: 11px;
+    color: var(--colonist-muted);
+  }
+
+  .hk-current-turn-player {
+    font-size: 13px;
+    font-weight: 700;
+  }
+
+  .hk-current-turn-time {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    color: var(--colonist-text);
+    background: var(--colonist-surface-strong);
+    padding: 2px 8px;
+    border-radius: 4px;
+  }
+
+  .hk-current-turn-number {
+    font-size: 11px;
+    color: var(--colonist-muted);
+  }
+
+  .hk-current-turn-waiting {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    color: var(--colonist-muted);
+  }
+
+  .hk-turn-timer-container { flex: 1; overflow: auto; min-height: 0; padding: 0 12px; display: flex; flex-direction: column; gap: 12px; }
+  .hk-turn-timer-inner { min-height: 0; }
+  .hk-turn-timer-container table {
+    border-collapse: collapse;
+    font-size: 11px;
+    width: 100%;
+  }
+  .hk-turn-timer-container th,
+  .hk-turn-timer-container td {
+    border-top: 1px solid var(--colonist-border);
+    padding: 6px 10px;
+    text-align: right;
+  }
+  .hk-turn-timer-container th:first-child,
+  .hk-turn-timer-container td:first-child {
+    text-align: left;
+  }
+  .hk-turn-timer-container thead th {
+    color: var(--colonist-muted);
+    font-size: 9px;
+    font-weight: 700;
+  }
+  .hk-turn-timer-container tbody th {
+    font-weight: 700;
+    color: var(--colonist-text);
+  }
+  .hk-turn-timer-container tr.hk-current-turn-row { background: var(--colonist-accent-soft); }
+  .hk-turn-timer-container .hk-current-badge {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--colonist-accent);
+    margin-left: 6px;
+    vertical-align: middle;
+    animation: pulse 1.5s ease-in-out infinite;
+  }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
 `;
 
 function renderTableView(
@@ -1580,16 +2031,39 @@ function renderTableView(
   showExpected: boolean,
   showDeviation: boolean,
 ): string {
-  const headers = ["<th scope=\"col\">Sum</th>"];
-  if (showObserved) headers.push("<th scope=\"col\">Now</th>");
-  if (showExpected) headers.push("<th scope=\"col\">Expected</th><th scope=\"col\">Chance</th>");
-  if (showDeviation) headers.push("<th scope=\"col\">Δ / status</th>");
+  // Determine header status classes based on overall deviation
+  const hasAbove = sums.some(s => s.status === "above");
+  const hasBelow = sums.some(s => s.status === "below");
+
+  const headers = ["<th scope=\"col\">Roll</th>"];
+  if (showObserved) headers.push("<th scope=\"col\" class=\"header-average\">Count</th>");
+  if (showExpected) headers.push("<th scope=\"col\" class=\"header-average\">Expected</th><th scope=\"col\" class=\"header-average\">Prob</th>");
+  if (showDeviation) headers.push("<th scope=\"col\" class=\"header-average\">Dist</th>");
 
   const rows = sums.map((stat) => {
     const cells = [`<th scope=\"row\">${stat.total}</th>`];
-    if (showObserved) cells.push(`<td>${stat.observed}</td>`);
-    if (showExpected) cells.push(`<td>${formatExpected(stat.expected)}</td><td>${formatPercent(stat.probability)}</td>`);
-    if (showDeviation) cells.push(`<td><span class=\"status-dot status-${stat.status}\"></span><span class=\"delta-value\">${formatSigned(stat.deviation)}</span><span class=\"sr-only\">${statusLabel(stat.status)}</span></td>`);
+    if (showObserved) {
+      const ratio = stat.expected > 0 ? (stat.observed / stat.expected).toFixed(2) : "—";
+      cells.push(`<td><span class=\"cell-indicator\"><span class=\"status-dot status-${stat.status}\"></span>${stat.observed}<span class=\"ratio-label\">(${ratio})</span></span></td>`);
+    }
+    if (showExpected) {
+      cells.push(`<td>${formatExpected(stat.expected)}</td><td>${formatPercent(stat.probability)}</td>`);
+    }
+    if (showDeviation) {
+      // Mini bar chart in the Dist column
+      const maxDev = Math.max(1, ...sums.map(s => Math.abs(s.deviation)));
+      const barWidth = Math.min(100, (Math.abs(stat.deviation) / maxDev) * 100);
+      const barColor = stat.status === "above" ? "var(--colonist-green)" : stat.status === "below" ? "var(--colonist-red)" : "var(--colonist-accent)";
+      cells.push(`<td>
+        <div style=\"display:flex;align-items:center;gap:6px;height:14px;\">
+          <div style=\"flex:1;height:6px;background:var(--colonist-surface-strong);border-radius:3px;position:relative;overflow:hidden;\">
+            <div style=\"position:absolute;left:50%;top:0;bottom:0;width:1px;background:var(--colonist-text);opacity:0.5;transform:translateX(-50%);\"></div>
+            <div style=\"position:absolute;${stat.deviation >= 0 ? 'left:50%' : 'right:50%'};top:0;bottom:0;width:${barWidth}%;background:${barColor};border-radius:3px;transform-origin:${stat.deviation >= 0 ? 'left' : 'right'};transform:${stat.deviation >= 0 ? 'translateX(0)' : 'translateX(0)'};\"></div>
+          </div>
+          <span style=\"font-size:9px;color:var(--colonist-muted);white-space:nowrap;\">${formatSigned(stat.deviation)}</span>
+        </div>
+      </td>`);
+    }
     return `<tr>${cells.join("")}</tr>`;
   }).join("");
 
@@ -1606,21 +2080,22 @@ function renderBarView(
   const rows = sums.map((stat) => {
     const observedWidth = (stat.observed / maxValue) * 100;
     const expectedPosition = (stat.expected / maxValue) * 100;
-    const label = `${stat.total}: ${showObserved ? `${stat.observed} now` : ""}${showObserved && showExpected ? ", " : ""}${showExpected ? `${formatExpected(stat.expected)} expected` : ""}${showDeviation ? `, ${statusLabel(stat.status)}` : ""}`;
     const barStatus = showDeviation ? stat.status : "neutral";
-    return `<div class=\"bar-row\" role=\"listitem\" title=\"${label}\">
+    const ratio = stat.expected > 0 ? (stat.observed / stat.expected).toFixed(2) : "—";
+    return `<div class=\"bar-row\" role=\"listitem\">
       <span class=\"bar-sum\">${stat.total}</span>
-      <div class=\"bar-track\" aria-label=\"${label}\">
+      <div class=\"bar-track\">
         ${showObserved ? `<span class=\"bar-fill bar-${barStatus}\" style=\"width:${observedWidth.toFixed(2)}%\"></span>` : ""}
         ${showExpected ? `<span class=\"expected-marker\" style=\"left:${expectedPosition.toFixed(2)}%\"></span>` : ""}
       </div>
       <span class=\"bar-value\">${showObserved ? stat.observed : ""}${showObserved && showExpected ? " / " : ""}${showExpected ? formatExpected(stat.expected) : ""}</span>
+      ${showObserved && showExpected ? `<span class=\"bar-ratio\">${ratio}×</span>` : ""}
     </div>`;
   }).join("");
 
   const legend = [
-    showObserved ? `<span class=\"bar-key actual\"></span> now` : "",
-    showExpected ? `<span class=\"bar-key expected\"></span> expected` : "",
+    showObserved ? `<span class=\"bar-key actual\"></span> Observed` : "",
+    showExpected ? `<span class=\"bar-key expected\"></span> Expected` : "",
   ].join(" ");
   return `<div class=\"bar-legend\">${legend}</div><div class=\"bar-list\" role=\"list\">${rows}</div>`;
 }
@@ -1631,13 +2106,16 @@ function renderNumberView(
   showExpected: boolean,
   showDeviation: boolean,
 ): string {
-  const rows = sums.map((stat) => `<div class=\"number-row\">
-    <strong class=\"number-sum\">${stat.total}</strong>
-    ${showObserved ? `<span><b>${stat.observed}</b><small>now</small></span>` : ""}
-    ${showExpected ? `<span><b>${formatExpected(stat.expected)}</b><small>expected</small></span>` : ""}
-    ${showExpected ? `<span><b>${formatPercent(stat.probability)}</b><small>chance</small></span>` : ""}
-    ${showDeviation ? `<span class=\"number-status\"><i class=\"status-dot status-${stat.status}\"></i><b>${formatSigned(stat.deviation)}</b><small>${statusLabel(stat.status)}</small></span>` : ""}
-  </div>`).join("");
+  const rows = sums.map((stat) => {
+    const ratio = stat.expected > 0 ? (stat.observed / stat.expected).toFixed(2) : "—";
+    return `<div class=\"number-row\">
+      <strong class=\"number-sum\">${stat.total}</strong>
+      ${showObserved ? `<span><b>${stat.observed}</b><small>observed</small></span>` : ""}
+      ${showExpected ? `<span><b>${formatExpected(stat.expected)}</b><small>expected</small></span>` : ""}
+      ${showExpected ? `<span><b>${formatPercent(stat.probability)}</b><small>prob</small></span>` : ""}
+      ${showDeviation ? `<span class=\"number-status\"><span class=\"status-dot status-${stat.status}\"></span><b>${formatSigned(stat.deviation)}</b><small>${ratio}×</small></span>` : ""}
+    </div>`;
+  }).join("");
   return `<div class=\"number-list\">${rows}</div>`;
 }
 
@@ -1647,29 +2125,23 @@ function renderBellCurveView(
   showExpected: boolean,
   showDeviation: boolean,
 ): string {
-  // Horizontal bell curve: X axis = dice sum (2-12), Y axis = count
-  // The bell curve shows the distribution of dice rolls
-  // Standard 2d6 distribution: [1,2,3,4,5,6,5,4,3,2,1] / 36
+  // Horizontal bell curve: horizontal bars for each dice sum (2-12)
+  // Observed bars grow from left, expected shown as thin vertical line
+  // Color-coded by over/under performance
 
-  // Find max observed count for scaling
+  // Find max for scaling - use max of observed and expected
   const maxObserved = showObserved ? Math.max(1, ...sums.map(s => s.observed)) : 0;
   const maxExpected = showExpected ? Math.max(1, ...sums.map(s => s.expected)) : 0;
   const referenceMax = Math.max(maxObserved, maxExpected, 1);
 
-  // Max bar width (leave room for labels)
-  const maxBarWidth = 280; // pixels
-
+  // Calculate max bar width dynamically based on container
+  // We'll use percentage-based widths for responsiveness
   const bars = sums.map((stat) => {
-    const observedWidth = showObserved ? (stat.observed / referenceMax) * maxBarWidth : 0;
-    const expectedWidth = showExpected ? (stat.expected / referenceMax) * maxBarWidth : 0;
+    const observedPct = showObserved ? (stat.observed / referenceMax) * 100 : 0;
+    const expectedPct = showExpected ? (stat.expected / referenceMax) * 100 : 0;
     const status = showDeviation ? stat.status : "neutral";
     const statusClass = showDeviation ? `status-${stat.status}` : "";
-
-    const labelParts = [];
-    if (showObserved) labelParts.push(`${stat.observed} observed`);
-    if (showExpected) labelParts.push(`${formatExpected(stat.expected)} expected`);
-    if (showDeviation) labelParts.push(statusLabel(stat.status));
-    const label = `${stat.total}: ${labelParts.join(", ")}`;
+    const ratio = stat.expected > 0 ? (stat.observed / stat.expected).toFixed(2) : "—";
 
     // Determine bar color based on status
     let observedColor = "var(--colonist-accent)";
@@ -1679,28 +2151,29 @@ function renderBellCurveView(
       else observedColor = "var(--colonist-accent)";
     }
 
-    return `<div class="bell-bar" role="listitem" title="${label}" style="margin-bottom: 6px;">
-      <span class="bell-label" style="width: 32px; flex-shrink: 0; text-align: right; padding-right: 8px; font-weight: 700; font-size: 12px; color: var(--colonist-text);">${stat.total}</span>
-      <div class="bell-track" style="flex: 1; height: 24px; background: var(--colonist-surface-strong); border-radius: 12px; position: relative; overflow: hidden; min-width: 0;">
-        ${showExpected ? `<span class="bell-fill-expected" style="position: absolute; left: 0; top: 0; bottom: 0; width: ${expectedWidth}px; background: var(--colonist-text); opacity: 0.3; border-radius: 12px; pointer-events: none;"></span>` : ""}
-        ${showObserved ? `<span class="bell-fill-observed ${statusClass}" style="position: absolute; left: 0; top: 0; bottom: 0; width: ${observedWidth}px; background: ${observedColor}; border-radius: 12px; transition: width 0.3s ease;"></span>` : ""}
+    return `<div class="bell-bar" role="listitem" style="height: 22px;">
+      <span class="bell-label">${stat.total}</span>
+      <div class="bell-track">
+        ${showExpected ? `<span class="bell-fill-expected" style="left: ${expectedPct.toFixed(1)}%;"></span>` : ""}
+        ${showObserved ? `<span class="bell-fill-observed ${statusClass}" style="width: ${observedPct.toFixed(1)}%; background: ${observedColor};"></span>` : ""}
       </div>
-      <span class="bell-value" style="width: 60px; flex-shrink: 0; text-align: right; padding-left: 8px; font-size: 11px; color: var(--colonist-muted); font-variant-numeric: tabular-nums;">${showObserved ? stat.observed : ""}${showObserved && showExpected ? " / " : ""}${showExpected ? formatExpected(stat.expected) : ""}</span>
+      <span class="bell-value">${showObserved ? stat.observed : ""}${showObserved && showExpected ? " / " : ""}${showExpected ? formatExpected(stat.expected) : ""}</span>
+      ${showObserved && showExpected ? `<span class="bell-ratio">${ratio}×</span>` : ""}
     </div>`;
   }).join("");
 
   const legendParts = [];
-  if (showObserved) legendParts.push(`<span class="bell-legend-item"><span class="bell-legend-color" style="background: var(--colonist-accent);"></span> Observed</span>`);
-  if (showExpected) legendParts.push(`<span class="bell-legend-item"><span class="bell-legend-color" style="background: var(--colonist-text); opacity: 0.3;"></span> Expected</span>`);
+  if (showObserved) legendParts.push(`<span class="bell-legend-item"><span class="bell-legend-color observed"></span> Observed</span>`);
+  if (showExpected) legendParts.push(`<span class="bell-legend-item"><span class="bell-legend-color expected"></span> Expected</span>`);
   if (showDeviation) {
-    legendParts.push(`<span class="bell-legend-item"><span class="bell-legend-color" style="background: var(--colonist-green);"></span> Above</span>`);
-    legendParts.push(`<span class="bell-legend-item"><span class="bell-legend-color" style="background: var(--colonist-accent);"></span> Average</span>`);
-    legendParts.push(`<span class="bell-legend-item"><span class="bell-legend-color" style="background: var(--colonist-red);"></span> Below</span>`);
+    legendParts.push(`<span class="bell-legend-item"><span class="bell-legend-color above"></span> Above</span>`);
+    legendParts.push(`<span class="bell-legend-item"><span class="bell-legend-color average"></span> Average</span>`);
+    legendParts.push(`<span class="bell-legend-item"><span class="bell-legend-color below"></span> Below</span>`);
   }
 
-  return `<div class="bell-curve-container" style="padding: 8px 0;">
-    <div class="bell-legend" style="display: flex; flex-wrap: wrap; gap: 16px; padding: 8px 0; font-size: 11px; color: var(--colonist-muted);">${legendParts.join("")}</div>
-    <div class="bell-bars" role="list" style="display: flex; flex-direction: column; gap: 0;">${bars}</div>
+  return `<div class="bell-curve-container">
+    <div class="bell-legend">${legendParts.join("")}</div>
+    <div class="bell-bars" role="list">${bars}</div>
   </div>`;
 }
 
@@ -1943,6 +2416,31 @@ const STYLES = `
   .luck-above { color: #42ae72; }
   .luck-below { color: #dc5f68; }
   .luck-average, .luck-insufficient { color: #b7831e; }
+
+  .current-luck-container { border: 1px solid var(--hexkit-border); border-radius: 13px; margin: 0 14px 10px; }
+  .current-luck-container[hidden] { display: none; }
+  .current-luck-body { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; }
+  .luck-row { display: grid; grid-template-columns: 1fr auto auto auto; gap: 8px; padding: 8px; background: var(--hexkit-surface); border-radius: 6px; font-size: 11px; align-items: center; }
+  .luck-row strong { color: var(--hexkit-text); }
+  .luck-row span { color: var(--hexkit-muted); }
+  .luck-row .luck-label { font-weight: 700; font-size: 10px; padding: 2px 6px; border-radius: 4px; }
+  .luck-row .luck-above { background: #42ae72; color: white; }
+  .luck-row .luck-below { background: #dc5f68; color: white; }
+  .luck-row .luck-average, .luck-row .luck-insufficient { background: #e0ae48; color: white; }
+
+  /* Turn timer styles */
+  .turn-timer-card { border: 1px solid var(--hexkit-border); border-radius: 13px; margin: 0 14px 10px; }
+  .turn-timer-card[hidden] { display: none; }
+  .dice-card-heading .current-turn-display { font-size: 13px; color: var(--hexkit-accent); }
+  .current-turn-active { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--hexkit-accent-soft); border-radius: 8px; margin: 0 12px 8px; }
+  .current-turn-label { font-size: 11px; color: var(--hexkit-muted); }
+  .current-turn-player { font-size: 13px; font-weight: 700; }
+  .current-turn-time { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--hexkit-text); background: var(--hexkit-surface-strong); padding: 2px 8px; border-radius: 4px; }
+  .current-turn-number { font-size: 11px; color: var(--hexkit-muted); }
+  .current-turn-waiting { display: flex; align-items: center; gap: 8px; padding: 8px 12px; color: var(--hexkit-muted); }
+  .turn-timer-table-body tr.current-turn-row { background: var(--hexkit-accent-soft); }
+  .turn-timer-table-body .current-badge { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--hexkit-accent); margin-left: 6px; vertical-align: middle; animation: pulse 1.5s ease-in-out infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
   .bar-legend { align-items: center; color: var(--hexkit-muted); display: flex; font-size: 9px; gap: 4px; padding: 0 12px 7px; }
   .bar-key { border-radius: 2px; display: inline-block; height: 7px; width: 14px; }
   .bar-key.actual { background: var(--hexkit-accent); margin-left: 2px; }
@@ -1970,7 +2468,7 @@ const STYLES = `
   .panel-actions { border-top: 1px solid var(--hexkit-border); display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px 14px; }
   .secondary-button { background: transparent; border: 1px solid var(--hexkit-border); border-radius: 8px; color: var(--hexkit-muted); font-size: 11px; padding: 7px 10px; }
   .secondary-button:hover, .secondary-button:focus-visible { background: var(--hexkit-surface); color: var(--hexkit-text); outline: none; }
-  .settings-panel { border-top: 1px solid var(--hexkit-border); padding-bottom: 14px; }
+  .settings-panel { border-top: 1px solid var(--hexkit-border); padding-bottom: 14px; max-height: 400px; overflow: auto; }
   .setting-list { padding: 0 14px; }
   .setting-row { align-items: flex-start; display: flex; gap: 10px; padding: 9px 0; }
   .setting-row input { accent-color: var(--hexkit-accent); flex: 0 0 auto; margin: 3px 0 0; }

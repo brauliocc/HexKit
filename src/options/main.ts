@@ -7,7 +7,7 @@ let settings: Settings = { ...DEFAULT_SETTINGS };
 const fields: Array<{ key: keyof Settings; label: string; description: string }> = [
   { key: "panelEnabled", label: "Show in-page panel", description: "Keep the HexKit controls visible on Colonist.io." },
   { key: "diceTrackingEnabled", label: "Dice statistics", description: "Track rolls and compare them with the standard 2d6 curve." },
-  { key: "endGameLuckEnabled", label: "End-game luck", description: "Show player roll summaries when a game ends." },
+  { key: "playerLuckEnabled", label: "Player luck", description: "Show current player roll stats during game and final summary at game end." },
   { key: "fullscreenEnabled", label: "Fullscreen control", description: "Expose a browser fullscreen button in the page UI." },
   { key: "overrideFullscreenButton", label: "Override fullscreen button", description: "Replace Colonist's fullscreen button with browser native fullscreen (bypasses member popup)." },
   { key: "autoRejectTrades", label: "Auto-reject trades", description: "Reject incoming trades when requested resources are unavailable. Disabled by default." },
@@ -15,8 +15,8 @@ const fields: Array<{ key: keyof Settings; label: string; description: string }>
   { key: "showObservedCounts", label: "Show observed counts", description: "Show how many times each sum has appeared across tracked rolls." },
   { key: "showExpectedCounts", label: "Show expected counts", description: "Show expected appearances and theoretical chance for each sum." },
   { key: "showDeviation", label: "Show deviation indicators", description: "Show above-normal, average, or below-normal status and the difference." },
-  { key: "showPlayerLuck", label: "Show player luck", description: "Show player names, averages, totals, and luck status at game end." },
   { key: "integratedChatPanel", label: "Integrated chat panel", description: "Embed HexKit inside the Colonist chat panel (matches Colonist theme)." },
+  { key: "turnTimerEnabled", label: "Turn timer", description: "Track how long each player takes per turn." },
 ];
 
 async function render(): Promise<void> {

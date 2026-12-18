@@ -3,7 +3,7 @@ export const SETTINGS_VERSION = 1;
 export type Settings = {
   panelEnabled: boolean;
   diceTrackingEnabled: boolean;
-  endGameLuckEnabled: boolean;
+  playerLuckEnabled: boolean;
   fullscreenEnabled: boolean;
   overrideFullscreenButton: boolean;
   autoRejectTrades: boolean;
@@ -11,8 +11,8 @@ export type Settings = {
   showObservedCounts: boolean;
   showExpectedCounts: boolean;
   showDeviation: boolean;
-  showPlayerLuck: boolean;
   integratedChatPanel: boolean;
+  turnTimerEnabled: boolean;
   panelX: number;
   panelY: number;
   panelMinimized: boolean;
@@ -21,7 +21,7 @@ export type Settings = {
 export const DEFAULT_SETTINGS: Settings = {
   panelEnabled: true,
   diceTrackingEnabled: true,
-  endGameLuckEnabled: true,
+  playerLuckEnabled: true,
   fullscreenEnabled: true,
   overrideFullscreenButton: false,
   autoRejectTrades: false,
@@ -29,8 +29,8 @@ export const DEFAULT_SETTINGS: Settings = {
   showObservedCounts: true,
   showExpectedCounts: true,
   showDeviation: true,
-  showPlayerLuck: true,
   integratedChatPanel: false,
+  turnTimerEnabled: true,
   panelX: -1, // -1 means not set (auto-position)
   panelY: -1,
   panelMinimized: false,
@@ -39,7 +39,7 @@ export const DEFAULT_SETTINGS: Settings = {
 const BOOLEAN_KEYS: Array<keyof Settings> = [
   "panelEnabled",
   "diceTrackingEnabled",
-  "endGameLuckEnabled",
+  "playerLuckEnabled",
   "fullscreenEnabled",
   "overrideFullscreenButton",
   "autoRejectTrades",
@@ -47,8 +47,8 @@ const BOOLEAN_KEYS: Array<keyof Settings> = [
   "showObservedCounts",
   "showExpectedCounts",
   "showDeviation",
-  "showPlayerLuck",
   "integratedChatPanel",
+  "turnTimerEnabled",
   "panelMinimized",
 ];
 
