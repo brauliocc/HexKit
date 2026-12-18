@@ -1,0 +1,66 @@
+/**
+ * Robber tracking from the game log stream.
+ *
+ * UNVERIFIED PATTERNS: live log wording for steal/robber/blocked events
+ * has not been captured yet (browser inspection pending). Patterns below
+ * are plausible Colonist phrasings; confirm against a real game log and
+ * adjust. Do not treat as verified selectors.
+ */
+export type RobberEvent =
+  | { kind: "steal"; thief: string; victim: string; cards: number }
+  | { kind: "robberMoved"; player: string }
+  | { kind: "blocked"; victim: string; resource: string | null; count: number };
+
+const RESOURCES = ["lumber", "brick", "wool", "grain", "ore"];
+
+export function parseRobberLogText(text: string): RobberEvent | null {
+  const t = text.replace(/\s+/g, " ").trim();
+  let m = t.match(/^(.+?)\s+stole\s+(?:(\d+)\s+cards?\s+|a card\s+)?from\s+(.+?)\.?$/i);
+  if (m) return { kind: "steal", thief: m[1].trim(), victim: m[3].trim(), cards: m[2] ? Number(m[2]) : 1 };
+  m = t.match(/^(.+?)\s+(?:moved|placed)\s+the robber/i);
+  if (m) return { kind: "robberMoved", player: m[1].trim() };
+  m = t.match(/robber blocked\s+(.+?)(?:'s)?\s+(lumber|brick|wool|grain|ore)?/i);
+  if (m) return { kind: "blocked", victim: m[1].trim(), resource: m[2]?.toLowerCase() ?? null, count: 1 };
+  m = t.match(/^(.+?)\s+was blocked/i);
+  if (m) return { kind: "blocked", victim: m[1].trim(), resource: null, count: 1 };
+  void RESOURCES;
+  return null;
+}
+
+export type PlayerRobberStats = {
+  playerName: string;
+  stolenFromTimes: number;
+  stolenCards: number;
+  stealsMade: number;
+  robberMoves: number;
+  blocks: number;
+  resourcesMissed: number;
+  missedByResource: Record<string, number>;
+};
+
+export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobberStats[] {
+  const by = new Map<string, PlayerRobberStats>();
+  const get = (name: string): PlayerRobberStats => {
+    const key = name.trim().toLowerCase();
+    let s = by.get(key);
+    if (!s) {
+      s = { playerName: name.trim(), stolenFromTimes: 0, stolenCards: 0, stealsMade: 0, robberMoves: 0, blocks: 0, resourcesMissed: 0, missedByResource: {} };
+      by.set(key, s);
+    }
+    return s;
+  };
+  for (const e of events) {
+    if (e.kind === "steal") {
+      const v = get(e.victim); v.stolenFromTimes += 1; v.stolenCards += e.cards;
+      get(e.thief).stealsMade += 1;
+    } else if (e.kind === "robberMoved") {
+      get(e.player).robberMoves += 1;
+    } else {
+      const v = get(e.victim);
+      v.blocks += 1;
+      v.resourcesMissed += e.count;
+      if (e.resource) v.missedByResource[e.resource] = (v.missedByResource[e.resource] ?? 0) + e.count;
+    }
+  }
+  return [...by.values()].sort((a, b) => a.playerName.localeCompare(b.playerName));
+}

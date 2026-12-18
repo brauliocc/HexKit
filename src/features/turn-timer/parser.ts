@@ -35,7 +35,7 @@ const PLAYER_NAME_SELECTORS = [
 function isHexKitElement(element: Element): boolean {
   // HexKit's own UI uses classes like hk-turn-timer-tab / hk-current-turn-player
   // which match the selectors below; never read turn state from ourselves.
-  return Boolean(element.closest("#hexkit-overlay-host, #hexkit-integrated-host"));
+  return Boolean(element.closest("#hexkit-overlay-host"));
 }
 
 export function findActivePlayer(root: HTMLElement): string | null {

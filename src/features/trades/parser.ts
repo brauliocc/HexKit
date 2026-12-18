@@ -25,7 +25,7 @@ const TRADE_SELECTORS = [
 export function findTradeElements(root: ParentNode): HTMLElement[] {
   const selector = TRADE_SELECTORS.join(",");
   return Array.from(root.querySelectorAll<HTMLElement>(selector))
-    .filter((element) => !element.closest("#hexkit-overlay-host, #hexkit-integrated-host"));
+    .filter((element) => !element.closest("#hexkit-overlay-host"));
 }
 
 // Stable per-element ids for trades without data-trade-id/data-offer-id/id.
@@ -265,7 +265,7 @@ export function parseResourceIcons(container: ParentNode): ResourceMap {
 
 export function findAnswerTradeButtons(root: ParentNode): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>('button, [role="button"], div, span'))
-    .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"))
+    .filter((el) => !el.closest("#hexkit-overlay-host"))
     .filter((el) => /^answer trade$/i.test((el.textContent ?? "").trim()))
     .filter((el) => {
       const r = el.getBoundingClientRect();
@@ -275,7 +275,7 @@ export function findAnswerTradeButtons(root: ParentNode): HTMLElement[] {
 
 export function findDeclineButton(root: ParentNode): HTMLElement | null {
   const clickables = Array.from(root.querySelectorAll<HTMLElement>('button, [role="button"], div, span'))
-    .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"));
+    .filter((el) => !el.closest("#hexkit-overlay-host"));
   const byText = clickables.find((el) => /^(decline|reject|no thanks)$/i.test((el.textContent ?? "").trim()));
   if (byText) return byText;
   const byLabel = clickables.find((el) => /decline|reject/i.test(el.getAttribute("aria-label") ?? ""));
@@ -284,7 +284,7 @@ export function findDeclineButton(root: ParentNode): HTMLElement | null {
 
 export function findAcceptButton(root: ParentNode): HTMLElement | null {
   return Array.from(root.querySelectorAll<HTMLElement>('button, [role="button"], div, span'))
-    .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"))
+    .filter((el) => !el.closest("#hexkit-overlay-host"))
     .find((el) => /^(accept|agree|confirm trade)$/i.test((el.textContent ?? "").trim())) ?? null;
 }
 
@@ -328,7 +328,7 @@ export function parseTradeDetail(root: ParentNode): { requested: ResourceMap; of
   let requested: ResourceMap = {};
   let offered: ResourceMap = {};
   const sections = Array.from(root.querySelectorAll<HTMLElement>("div, section, li"))
-    .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"));
+    .filter((el) => !el.closest("#hexkit-overlay-host"));
   for (const section of sections) {
     const label = classifyTradeSectionLabel(section.textContent ?? "");
     if (!label) continue;
@@ -348,7 +348,7 @@ export function parseInventory(doc: Document): ResourceMap | null {
   if (fromKnown && Object.keys(fromKnown).length > 0) return fromKnown;
   const candidates = Array.from(doc.querySelectorAll<HTMLElement>(
     "[class*='playerCards' i], [class*='player-cards' i], [class*='inventory' i], [class*='myCards' i], [class*='handCards' i]",
-  )).filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host, [class*='trade' i]"));
+  )).filter((el) => !el.closest("#hexkit-overlay-host, [class*='trade' i]"));
   for (const candidate of candidates) {
     const icons = parseResourceIcons(candidate);
     if (Object.keys(icons).length > 0) return icons;
@@ -366,7 +366,7 @@ export function pickDeclineByGeometry<T extends { x: number; width: number }>(re
 
 export function findTradePanel(root: ParentNode): HTMLElement | null {
   const candidates = Array.from(root.querySelectorAll<HTMLElement>("div, section"))
-    .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"))
+    .filter((el) => !el.closest("#hexkit-overlay-host"))
     .filter((el) => {
       const text = el.textContent ?? "";
       return /\b(gives|wants|offers)\b/i.test(text) && /\bfor\b/i.test(text) &&
@@ -400,7 +400,7 @@ export function parseBottomBarInventory(doc: Document): ResourceMap | null {
   const vh = doc.defaultView?.innerHeight ?? 0;
   const result: ResourceMap = {};
   const images = Array.from(doc.querySelectorAll<HTMLImageElement>("img"))
-    .filter((img) => !img.closest("#hexkit-overlay-host, #hexkit-integrated-host"))
+    .filter((img) => !img.closest("#hexkit-overlay-host"))
     .filter((img) => resourceFromString(`${img.alt} ${img.title}`))
     .filter((img) => {
       const r = img.getBoundingClientRect();
@@ -456,7 +456,7 @@ export function parseWantsToGiveRow(row: HTMLElement): { offered: ResourceMap; r
 
 export function findLatestTradeLogRow(root: ParentNode): HTMLElement | null {
   const matches = Array.from(root.querySelectorAll<HTMLElement>("div, li, p"))
-    .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"))
+    .filter((el) => !el.closest("#hexkit-overlay-host"))
     .filter((el) => /wants to give/i.test(el.textContent ?? ""))
     .filter((el) => el.querySelectorAll("img").length > 0);
   // Minimal rows only: drop ancestors that contain another matching row.
@@ -471,7 +471,7 @@ export function findLatestTradeLogRow(root: ParentNode): HTMLElement | null {
 /** Decline/accept controls are unnamed; tooltips carry the names. */
 export function findByTooltip(root: ParentNode, label: string): HTMLElement | null {
   return Array.from(root.querySelectorAll<HTMLElement>("div, span, button, [role='button']"))
-    .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"))
+    .filter((el) => !el.closest("#hexkit-overlay-host"))
     .find((el) => (el.getAttribute("title") ?? "").trim().toLowerCase() === label.toLowerCase()) ?? null;
 }
 

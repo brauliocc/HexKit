@@ -1,4 +1,6 @@
 import type { DiceStats, DiceStatus, PlayerLuck } from "../../features/dice/types";
+import { deviationRatio } from "../../features/dice/statistics";
+import type { PlayerRobberStats } from "../../features/robber/parser";
 import type { TurnTimerStats, PlayerTurnStats } from "../../features/turn-timer/types";
 import { formatDuration, formatDurationPrecise } from "../../features/turn-timer/statistics";
 import type { Settings } from "../../shared/settings";
@@ -39,6 +41,7 @@ const FEATURE_LABELS: Array<{ key: keyof Settings; label: string; description: s
   { key: "showExpectedCounts", label: "Show expected counts", description: "Show the expected number of appearances for the current roll total." },
   { key: "showDeviation", label: "Show deviation indicators", description: "Show above-normal, average, or below-normal status and the difference." },
   { key: "turnTimerEnabled", label: "Turn timer", description: "Track how long each player takes per turn." },
+  { key: "robberTrackingEnabled", label: "Robber tracker", description: "Track steals, robber blocks and resources missed (from game log)." },
 ];
 
 export class HexKitOverlay {
@@ -127,7 +130,7 @@ export class HexKitOverlay {
     });
 
     this.toggleButton.addEventListener("click", () => this.toggleExpanded());
-    this.settingsButton.addEventListener("click", () => this.toggleSettings());
+    this.settingsButton.addEventListener("click", () => this.selectTab("settings", true));
     this.closeSettingsButton.addEventListener("click", () => this.closeSettings());
     this.shadow.querySelector<HTMLButtonElement>(".reset-button")!.addEventListener("click", () => this.onReset());
     this.shadow.querySelector<HTMLButtonElement>(".finalize-button")!.addEventListener("click", () => this.onFinalize());
@@ -141,7 +144,60 @@ export class HexKitOverlay {
     document.addEventListener("mousemove", this.onDragMove.bind(this));
     document.addEventListener("mouseup", this.onDragEnd.bind(this));
 
+    this.setupTabs();
     this.update(settings);
+  }
+
+  private tabCards = new Map<string, HTMLElement[]>();
+  private tabButtons = new Map<string, HTMLButtonElement>();
+
+  private setupTabs(): void {
+    const summary = this.shadow.querySelector(".summary-card");
+    const bar = document.createElement("div");
+    bar.className = "tab-bar";
+    bar.setAttribute("role", "tablist");
+    const defs: Array<[string, string, string[]]> = [
+      ["dice", "Dice", [".dice-card"]],
+      ["players", "Players", [".player-luck-card"]],
+      ["timer", "Timer", [".turn-timer-card"]],
+      ["robber", "Robber", [".robber-card"]],
+      ["settings", "Settings", [".settings-panel"]],
+    ];
+    for (const [key, label, selectors] of defs) {
+      const btn = document.createElement("button");
+      btn.type = "button"; btn.className = "tab-button"; btn.textContent = label;
+      btn.setAttribute("role", "tab"); btn.dataset.tab = key;
+      btn.addEventListener("click", () => this.selectTab(key, true));
+      btn.addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+        const keys = defs.map((d) => d[0]).filter((k) => !this.tabButtons.get(k)?.hidden);
+        const next = keys[(keys.indexOf(key) + (e.key === "ArrowRight" ? 1 : keys.length - 1)) % keys.length];
+        this.selectTab(next, true); this.tabButtons.get(next)?.focus();
+      });
+      bar.append(btn);
+      this.tabButtons.set(key, btn);
+      this.tabCards.set(key, selectors.map((sel) => this.shadow.querySelector<HTMLElement>(sel)).filter((el): el is HTMLElement => Boolean(el)));
+    }
+    summary?.after(bar);
+  }
+
+  private selectTab(tab: string, persist: boolean): void {
+    const enabled: Record<string, boolean> = {
+      dice: this.settings.diceTrackingEnabled,
+      players: this.settings.playerLuckEnabled,
+      timer: this.settings.turnTimerEnabled,
+      robber: this.settings.robberTrackingEnabled,
+      settings: true,
+    };
+    if (!enabled[tab]) tab = "settings";
+    for (const [key, cards] of this.tabCards) {
+      const active = key === tab;
+      for (const card of cards) card.hidden = !active || !enabled[key];
+      const btn = this.tabButtons.get(key);
+      if (btn) { btn.hidden = !enabled[key]; btn.setAttribute("aria-selected", String(active)); btn.classList.toggle("tab-active", active); }
+    }
+    this.settingsOpen = tab === "settings";
+    if (persist && this.settings.panelTab !== tab) void this.onSettingsPatch({ panelTab: tab });
   }
 
   mount(): void {
@@ -269,6 +325,7 @@ export class HexKitOverlay {
     if (diceCard) diceCard.hidden = !settings.diceTrackingEnabled;
     this.fullscreenButton.hidden = !settings.fullscreenEnabled;
     this.diceLegend.hidden = !settings.showDeviation;
+    this.selectTab(settings.panelTab || "dice", false);
 
     for (const [key, input] of this.featureInputs) {
       // featureInputs only contains boolean settings (checkboxes)
@@ -469,7 +526,7 @@ export class HexKitOverlay {
         <div class="current-turn-active">
           <span class="current-turn-label">Current turn:</span>
           <strong class="current-turn-player">${escapeText(stats.currentPlayer)}</strong>
-          <span class="current-turn-time">${minutes > 0 ? `${minutes}m ` : ""}${seconds}s</span>
+          <span class="current-turn-time">${minutes > 0 ? `${minutes}m ` : ""}${seconds}s total · ${formatDuration(Math.max(0, elapsed - stats.currentTradeWaitMs))} active${stats.currentTradeOpen ? " (trade open)" : ""}</span>
           <span class="current-turn-number">(Turn #${stats.currentTurnNumber})</span>
         </div>
       `;
@@ -487,9 +544,9 @@ export class HexKitOverlay {
       : stats.players.map((player) => {
           const isCurrent = player.isCurrentTurn;
           const rowClass = isCurrent ? "current-turn-row" : "";
-          const avgTime = player.turnsTaken > 0 ? formatDurationPrecise(player.averageTimeMs) : "—";
+          const avgTime = player.turnsTaken > 0 ? formatDurationPrecise(player.averageActiveTimeMs) : "—";
           const totalTime = formatDuration(player.totalTimeMs);
-          const minTime = player.turnsTaken > 0 ? formatDurationPrecise(player.minTimeMs) : "—";
+          const activeTime = formatDuration(player.activeTimeMs);
           const maxTime = player.turnsTaken > 0 ? formatDurationPrecise(player.maxTimeMs) : "—";
           return `
             <tr class="${rowClass}">
@@ -497,11 +554,21 @@ export class HexKitOverlay {
               <td>${player.turnsTaken}</td>
               <td>${avgTime}</td>
               <td>${totalTime}</td>
-              <td>${minTime}</td>
+              <td>${activeTime}</td>
               <td>${maxTime}</td>
             </tr>
           `;
         }).join("");
+  }
+
+  setRobberStats(players: PlayerRobberStats[]): void {
+    const card = this.shadow.querySelector<HTMLDivElement>(".robber-card");
+    const body = this.shadow.querySelector<HTMLTableSectionElement>(".robber-table-body");
+    if (!card || !body) return;
+    card.hidden = !this.settings.robberTrackingEnabled;
+    body.innerHTML = players.length === 0
+      ? `<tr><td class="empty-cell" colspan="5">No robber events recorded yet.</td></tr>`
+      : players.map((p) => `<tr><th scope="row">${escapeText(p.playerName)}</th><td>${p.stolenFromTimes}</td><td>${p.stolenCards}</td><td>${p.blocks}</td><td>${p.resourcesMissed}</td></tr>`).join("");
   }
 
   setFullscreenState(active: boolean): void {
@@ -632,10 +699,20 @@ export class HexKitOverlay {
             <p class="dice-explanation">Time tracked per turn, from turn start until the next player. Current turn updates live.</p>
             <div class="table-wrap">
               <table>
-                <thead><tr><th scope="col">Player</th><th scope="col">Turns</th><th scope="col">Avg time</th><th scope="col">Total time</th><th scope="col">Min</th><th scope="col">Max</th></tr></thead>
+                <thead><tr><th scope="col">Player</th><th scope="col">Turns</th><th scope="col" title="Average active time (excl. open-trade wait)">Avg*</th><th scope="col">Total</th><th scope="col" title="Excluding open-trade wait">Active</th><th scope="col" title="Longest active turn">Max*</th></tr></thead>
                 <tbody class="turn-timer-table-body"></tbody>
               </table>
             </div>
+          </div>
+          <div class="robber-card" hidden>
+            <div class="dice-card-heading"><div>
+              <span class="summary-label">Robber tracker</span>
+              <strong>Steals &amp; blocks</strong>
+            </div></div>
+            <div class="table-wrap"><table>
+              <thead><tr><th scope="col">Player</th><th scope="col" title="Times stolen from">Stolen</th><th scope="col" title="Cards stolen from them">Cards</th><th scope="col" title="Times blocked by robber">Blocks</th><th scope="col" title="Resources missed while blocked">Missed</th></tr></thead>
+              <tbody class="robber-table-body"></tbody>
+            </table></div>
           </div>
           <div class="panel-actions">
             <button class="secondary-button fullscreen-button" type="button" aria-pressed="false">Fullscreen</button>
@@ -686,7 +763,8 @@ function renderTableView(
   const rows = sums.map((stat) => {
     const cells = [`<th scope=\"row\">${stat.total}</th>`];
     if (showObserved) {
-      const ratio = stat.expected > 0 ? (stat.observed / stat.expected).toFixed(2) : "—";
+      const ratioValue = deviationRatio(stat.observed, stat.probability > 0 ? stat.expected / stat.probability : 0, stat.probability);
+      const ratio = ratioValue !== null ? ratioValue.toFixed(2) : "—";
       cells.push(`<td><span class=\"cell-indicator\"><span class=\"status-dot status-${stat.status}\"></span>${stat.observed}${showDeviation ? `<span class=\"ratio-label\">(${ratio})</span>` : ""}</span></td>`);
     }
     if (showExpected) {
@@ -724,7 +802,8 @@ function renderBarView(
     const observedWidth = (stat.observed / maxValue) * 100;
     const expectedPosition = (stat.expected / maxValue) * 100;
     const barStatus = showDeviation ? stat.status : "neutral";
-    const ratio = stat.expected > 0 ? (stat.observed / stat.expected).toFixed(2) : "—";
+    const ratioValue = deviationRatio(stat.observed, stat.probability > 0 ? stat.expected / stat.probability : 0, stat.probability);
+      const ratio = ratioValue !== null ? ratioValue.toFixed(2) : "—";
     return `<div class=\"bar-row\" role=\"listitem\">
       <span class=\"bar-sum\">${stat.total}</span>
       <div class=\"bar-track\">
@@ -750,7 +829,8 @@ function renderNumberView(
   showDeviation: boolean,
 ): string {
   const rows = sums.map((stat) => {
-    const ratio = stat.expected > 0 ? (stat.observed / stat.expected).toFixed(2) : "—";
+    const ratioValue = deviationRatio(stat.observed, stat.probability > 0 ? stat.expected / stat.probability : 0, stat.probability);
+      const ratio = ratioValue !== null ? ratioValue.toFixed(2) : "—";
     return `<div class=\"number-row\">
       <strong class=\"number-sum\">${stat.total}</strong>
       ${showObserved ? `<span><b>${stat.observed}</b><small>observed</small></span>` : ""}
@@ -784,7 +864,8 @@ function renderBellCurveView(
     const expectedPct = showExpected ? (stat.expected / referenceMax) * 100 : 0;
     const status = showDeviation ? stat.status : "neutral";
     const statusClass = showDeviation ? `status-${stat.status}` : "";
-    const ratio = stat.expected > 0 ? (stat.observed / stat.expected).toFixed(2) : "—";
+    const ratioValue = deviationRatio(stat.observed, stat.probability > 0 ? stat.expected / stat.probability : 0, stat.probability);
+      const ratio = ratioValue !== null ? ratioValue.toFixed(2) : "—";
 
     // Determine bar color based on status
     let observedColor = "var(--colonist-accent)";
@@ -1052,7 +1133,12 @@ const STYLES = `
   .view-button:hover, .view-button:focus-visible { border-color: var(--hexkit-accent); outline: none; }
   .dice-explanation { color: var(--hexkit-muted); font-size: 10px; line-height: 1.4; margin: 0; padding: 0 12px 9px; }
   .table-wrap { overflow-x: auto; overflow-y: visible; }
-  .turn-timer-card table { font-size: 11px; table-layout: fixed; width: 100%; }
+  .tab-bar { display: flex; gap: 4px; flex-wrap: wrap; margin: 8px 0; }
+  .tab-button { flex: 1; min-width: 0; padding: 6px 2px; font-size: 11.5px; border-radius: 8px; border: 1px solid var(--hexkit-border, #ccc); background: transparent; color: inherit; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tab-button.tab-active { background: var(--hexkit-accent, #2563eb); color: #fff; }
+  .turn-timer-card table, .robber-card table { font-size: 10.5px; table-layout: fixed; width: 100%; }
+  .turn-timer-card table { font-size: 10.5px; table-layout: fixed; width: 100%; }
+  .turn-timer-card th:first-child, .turn-timer-card td:first-child { width: 30%; }
   .turn-timer-card th, .turn-timer-card td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 3px; }
   table { border-collapse: collapse; font-size: 11px; width: 100%; }
   th, td { border-top: 1px solid var(--hexkit-border); padding: 6px 10px; text-align: right; }

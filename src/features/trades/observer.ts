@@ -154,7 +154,7 @@ export class TradeObserver {
 
   private closeDetail(): void {
     const close = Array.from(this.root.querySelectorAll<HTMLElement>('button, [role="button"]'))
-      .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"))
+      .filter((el) => !el.closest("#hexkit-overlay-host"))
       .find((el) => /^(close|back|cancel)$/i.test((el.textContent ?? "").trim()) ||
         /close/i.test(el.getAttribute("aria-label") ?? ""));
     close?.click();

@@ -1,7 +1,7 @@
+import { calculateTurnTimerStats } from "../src/features/turn-timer/statistics";
 import { describe, expect, it, vi } from "vitest";
 import { parseRollText, parseRollWithDiceImages } from "../src/features/dice/parser";
 import { evaluateTrade } from "../src/features/trades/policy";
-import { calculateTurnTimerStats } from "../src/features/turn-timer/statistics";
 import { subscribeToSettings } from "../src/shared/settings";
 
 describe("dice parser chat false positives", () => {
@@ -232,5 +232,53 @@ describe("live debug trade log row", () => {
     expect(countResourceAlts(["Lumber", "Lumber"])).toEqual({ lumber: 2 });
     expect(countResourceAlts(["Wool"])).toEqual({ wool: 1 });
     expect(countResourceAlts(["card_ore.abc.svg", "Ore"])).toEqual({ ore: 2 });
+  });
+});
+
+import { deviationRatio } from "../src/features/dice/statistics";
+
+describe("deviation ratio matches Colonist Buddy", () => {
+  it("roll 12 count 1 at 16 rolls = 2.23 (6.25% / 2.8%)", () => {
+    expect(deviationRatio(1, 16, 1 / 36)?.toFixed(2)).toBe("2.23");
+  });
+  it("roll 7 at expected = ~1.00 (16.67% / 16.7%)", () => {
+    expect(deviationRatio(6, 36, 6 / 36)?.toFixed(2)).toBe("1.00");
+  });
+});
+
+describe("dual turn timers", () => {
+  it("active excludes open-trade wait, total includes it", () => {
+    const stats = calculateTurnTimerStats([
+      { id: "1", playerName: "Alice", type: "start", timestamp: 0, turnNumber: 1 },
+      { id: "2", playerName: "Alice", type: "end", timestamp: 60000, turnNumber: 1, tradeWaitMs: 20000 },
+      { id: "3", playerName: "Alice", type: "start", timestamp: 100000, turnNumber: 2 },
+      { id: "4", playerName: "Alice", type: "end", timestamp: 130000, turnNumber: 2, tradeWaitMs: 5000 },
+    ], null, null, 2);
+    const alice = stats.players[0];
+    expect(alice.totalTimeMs).toBe(90000);
+    expect(alice.activeTimeMs).toBe(65000);
+    expect(alice.averageActiveTimeMs).toBe(32500);
+    expect(alice.maxTimeMs).toBe(40000);
+  });
+});
+
+import { parseRobberLogText, calculateRobberStats } from "../src/features/robber/parser";
+
+describe("robber tracker (UNVERIFIED log phrasings)", () => {
+  it("parses steal / robber move / blocked", () => {
+    expect(parseRobberLogText("Alice stole from Bob")).toEqual({ kind: "steal", thief: "Alice", victim: "Bob", cards: 1 });
+    expect(parseRobberLogText("Alice moved the robber")).toEqual({ kind: "robberMoved", player: "Alice" });
+    expect(parseRobberLogText("The robber blocked Bob's grain")?.kind).toBe("blocked");
+  });
+  it("aggregates per player", () => {
+    const stats = calculateRobberStats([
+      { kind: "steal", thief: "Alice", victim: "Bob", cards: 1 },
+      { kind: "steal", thief: "Carol", victim: "Bob", cards: 1 },
+      { kind: "blocked", victim: "Bob", resource: "grain", count: 1 },
+    ]);
+    const bob = stats.find((p) => p.playerName === "Bob")!;
+    expect(bob.stolenFromTimes).toBe(2);
+    expect(bob.blocks).toBe(1);
+    expect(bob.missedByResource.grain).toBe(1);
   });
 });

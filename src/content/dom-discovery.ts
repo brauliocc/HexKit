@@ -39,7 +39,7 @@ export function findDiceHistoryRoot(documentRoot: ParentNode = document): HTMLEl
   }
 
   const candidates = Array.from(documentRoot.querySelectorAll<HTMLElement>(HISTORY_SELECTORS.join(",")))
-    .filter((candidate) => candidate.id !== "hexkit-overlay-host" && candidate.id !== "hexkit-integrated-host")
+    .filter((candidate) => candidate.id !== "hexkit-overlay-host")
     .filter((candidate) => !NON_CONTAINER_TAGS.has(candidate.tagName))
     .sort((left, right) => scoreHistoryRoot(right) - scoreHistoryRoot(left));
 

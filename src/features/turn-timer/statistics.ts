@@ -9,7 +9,9 @@ export function calculateTurnTimerStats(
   events: readonly TurnTimerEvent[],
   currentTurnStartTime: number | null,
   currentPlayer: string | null,
-  currentTurnNumber: number
+  currentTurnNumber: number,
+  currentTradeWaitMs = 0,
+  currentTradeOpen = false
 ): TurnTimerStats {
   const now = Date.now();
 
@@ -28,7 +30,7 @@ export function calculateTurnTimerStats(
     // Sort events by timestamp
     events.sort((a, b) => a.timestamp - b.timestamp);
 
-    const completedTurns: { start: number; end: number; duration: number }[] = [];
+    const completedTurns: { start: number; end: number; duration: number; active: number }[] = [];
     let currentTurnStart: number | null = null;
 
     for (const event of events) {
@@ -39,6 +41,7 @@ export function calculateTurnTimerStats(
           start: currentTurnStart,
           end: event.timestamp,
           duration: event.timestamp - currentTurnStart,
+          active: Math.max(0, event.timestamp - currentTurnStart - (event.tradeWaitMs ?? 0)),
         });
         currentTurnStart = null;
       }
@@ -55,8 +58,9 @@ export function calculateTurnTimerStats(
       isCurrentTurn = true;
     }
 
-    const durations = completedTurns.map((t) => t.duration);
-    const totalTimeMs = durations.reduce((sum, d) => sum + d, 0);
+    const durations = completedTurns.map((t) => t.active);
+    const totalTimeMs = completedTurns.reduce((sum, t) => sum + t.duration, 0);
+    const activeTimeMs = durations.reduce((sum, d) => sum + d, 0);
     const turnsTaken = durations.length;
 
     let minTimeMs = 0;
@@ -73,7 +77,9 @@ export function calculateTurnTimerStats(
       playerName,
       turnsTaken,
       totalTimeMs,
+      activeTimeMs,
       averageTimeMs,
+      averageActiveTimeMs: durations.length ? activeTimeMs / durations.length : 0,
       minTimeMs,
       maxTimeMs,
       currentTurnStartTime,
@@ -122,6 +128,8 @@ export function calculateTurnTimerStats(
     currentPlayer,
     currentTurnStartTime,
     currentTurnNumber,
+    currentTradeWaitMs,
+    currentTradeOpen,
   };
 }
 

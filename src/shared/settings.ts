@@ -13,9 +13,11 @@ export type Settings = {
   showExpectedCounts: boolean;
   showDeviation: boolean;
   turnTimerEnabled: boolean;
+  robberTrackingEnabled: boolean;
   panelX: number;
   panelY: number;
   panelMinimized: boolean;
+  panelTab: string;
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -31,9 +33,11 @@ export const DEFAULT_SETTINGS: Settings = {
   showExpectedCounts: true,
   showDeviation: true,
   turnTimerEnabled: true,
+  robberTrackingEnabled: true,
   panelX: -1, // -1 means not set (auto-position)
   panelY: -1,
   panelMinimized: false,
+  panelTab: "dice",
 };
 
 const BOOLEAN_KEYS: Array<keyof Settings> = [
@@ -49,6 +53,7 @@ const BOOLEAN_KEYS: Array<keyof Settings> = [
   "showExpectedCounts",
   "showDeviation",
   "turnTimerEnabled",
+  "robberTrackingEnabled",
   "panelMinimized",
 ];
 
@@ -61,6 +66,9 @@ export function sanitizeSettings(value: unknown): Settings {
   const candidate = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
   const settings = { ...DEFAULT_SETTINGS };
 
+  if (typeof candidate.panelTab === "string" && ["dice","players","timer","robber","settings"].includes(candidate.panelTab)) {
+    settings.panelTab = candidate.panelTab;
+  }
   for (const key of BOOLEAN_KEYS) {
     const value = candidate[key];
     if (typeof value === "boolean") {
@@ -128,6 +136,7 @@ export function subscribeToSettings(listener: (settings: Partial<Settings>) => v
     }
 
     const patch: Partial<Settings> = {};
+    if (typeof changes.panelTab?.newValue === "string") patch.panelTab = changes.panelTab.newValue;
     for (const key of BOOLEAN_KEYS) {
       const change = changes[key];
       if (change && typeof change.newValue === "boolean") {

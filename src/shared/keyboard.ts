@@ -7,7 +7,7 @@ export function isTypingTarget(target: EventTarget | null): boolean {
   if (!el || typeof el.tagName !== "string") return false;
   if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT") return true;
   if (el.isContentEditable) return true;
-  return Boolean(el.closest?.("#hexkit-overlay-host, #hexkit-integrated-host"));
+  return Boolean(el.closest?.("#hexkit-overlay-host"));
 }
 
 export function shouldOverrideFullscreenKey(event: {

@@ -1,4 +1,6 @@
 import { findActivePlayer, isSetupPhaseText } from "./parser";
+import { findPromptElement } from "../../shared/prompt";
+import { findTradePanel } from "../trades/parser";
 import { calculateTurnTimerStats } from "./statistics";
 import type { TurnTimerEvent, TurnTimerStats } from "./types";
 
@@ -23,6 +25,8 @@ export class TurnTimerTracker {
   private currentTurnStartTime: number | null = null;
   private readonly gameId: string;
   private scanInterval: number | null = null;
+  private tradeOpenSince: number | null = null;
+  private tradeWaitMs = 0;
 
   constructor(
     private readonly root: HTMLElement,
@@ -37,7 +41,7 @@ export class TurnTimerTracker {
     this.observer = new MutationObserver((mutations) => {
       // Ignore mutations caused by HexKit's own UI.
       const external = mutations.some(
-        (mutation) => !(mutation.target as Element).closest?.("#hexkit-overlay-host, #hexkit-integrated-host"),
+        (mutation) => !(mutation.target as Element).closest?.("#hexkit-overlay-host"),
       );
       if (external) {
         this.scan();
@@ -63,6 +67,8 @@ export class TurnTimerTracker {
     this.previousActivePlayer = null;
     this.currentTurnNumber = 0;
     this.currentTurnStartTime = null;
+    this.tradeOpenSince = null;
+    this.tradeWaitMs = 0;
     this.emit();
   }
 
@@ -101,6 +107,7 @@ export class TurnTimerTracker {
       this.previousActivePlayer = null;
       this.currentTurnStartTime = null;
     }
+    this.updateTradeState();
     const activePlayer = findActivePlayer(this.root);
     if (activePlayer && activePlayer !== this.previousActivePlayer) {
       const now = Date.now();
@@ -111,8 +118,11 @@ export class TurnTimerTracker {
           type: "end",
           timestamp: now,
           turnNumber: this.currentTurnNumber,
+          tradeWaitMs: this.currentTradeWaitMs(now),
         });
       }
+      this.tradeWaitMs = 0;
+      this.tradeOpenSince = null;
       this.currentTurnNumber += 1;
       this.previousActivePlayer = activePlayer;
       this.currentTurnStartTime = now;
@@ -134,12 +144,30 @@ export class TurnTimerTracker {
     }
   }
 
+  /** Open trade = Answer Trade prompt or trade panel visible. While open
+   * during a player's turn, that waiting time is excluded from active. */
+  private updateTradeState(): void {
+    const open = Boolean(findPromptElement(this.root, "Answer Trade") || findTradePanel(this.root));
+    const now = Date.now();
+    if (open && this.tradeOpenSince === null) this.tradeOpenSince = now;
+    if (!open && this.tradeOpenSince !== null) {
+      this.tradeWaitMs += now - this.tradeOpenSince;
+      this.tradeOpenSince = null;
+    }
+  }
+
+  private currentTradeWaitMs(now: number): number {
+    return this.tradeWaitMs + (this.tradeOpenSince !== null ? now - this.tradeOpenSince : 0);
+  }
+
   private emit(event?: TurnTimerEvent): void {
     const stats = calculateTurnTimerStats(
       this.events,
       this.currentTurnStartTime,
       this.previousActivePlayer,
       this.currentTurnNumber,
+      this.currentTradeWaitMs(Date.now()),
+      this.tradeOpenSince !== null,
     );
     this.listener(stats, event);
   }

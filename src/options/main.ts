@@ -17,6 +17,7 @@ const fields: Array<{ key: keyof Settings; label: string; description: string }>
   { key: "showExpectedCounts", label: "Show expected counts", description: "Show expected appearances and theoretical chance for each sum." },
   { key: "showDeviation", label: "Show deviation indicators", description: "Show above-normal, average, or below-normal status and the difference." },
   { key: "turnTimerEnabled", label: "Turn timer", description: "Track how long each player takes per turn." },
+  { key: "robberTrackingEnabled", label: "Robber tracker", description: "Track steals, robber blocks and resources missed (from game log)." },
 ];
 
 async function render(): Promise<void> {

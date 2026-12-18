@@ -13,7 +13,7 @@ export function matchesPrompt(text: string, title: string | null, label: string)
 
 export function findPromptElement(root: ParentNode, label: string): HTMLElement | null {
   const candidates = Array.from(root.querySelectorAll<HTMLElement>("div, span, button, [role='button']"))
-    .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"))
+    .filter((el) => !el.closest("#hexkit-overlay-host"))
     .filter((el) => matchesPrompt(el.textContent ?? "", el.getAttribute("title"), label))
     .filter((el) => {
       const r = el.getBoundingClientRect();

@@ -88,3 +88,15 @@ export function classifyStatus(zScore: number): DiceStatus {
   }
   return "average";
 }
+
+/**
+ * Deviation ratio matching Colonist Buddy's display: observed percent
+ * divided by expected percent rounded to one decimal (e.g. roll 12,
+ * count 1 at 16 rolls: 6.25% / 2.8% = 2.23, vs exact 2.25).
+ */
+export function deviationRatio(observed: number, rollCount: number, probability: number): number | null {
+  if (rollCount <= 0 || probability <= 0) return null;
+  const observedPct = (observed / rollCount) * 100;
+  const expectedPct = Math.round(probability * 1000) / 10;
+  return expectedPct > 0 ? observedPct / expectedPct : null;
+}

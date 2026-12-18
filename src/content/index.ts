@@ -2,6 +2,7 @@ import { FullscreenController } from "../features/fullscreen/controller";
 import { DiceTracker } from "../features/dice/tracker";
 import { TradeObserver } from "../features/trades/observer";
 import { TurnTimerTracker } from "../features/turn-timer";
+import { RobberTracker } from "../features/robber/tracker";
 import { AutoRollTracker } from "../features/auto-roll";
 import type { DiceStats } from "../features/dice/types";
 import type { TurnTimerStats } from "../features/turn-timer/types";
@@ -22,6 +23,7 @@ async function start(): Promise<void> {
   let settings: Settings = initialSettings;
   let tracker: DiceTracker | null = null;
   let turnTimerTracker: TurnTimerTracker | null = null;
+  let robberTracker: RobberTracker | null = null;
   let autoRollTracker: AutoRollTracker | null = null;
   let tradeObserver: TradeObserver | null = null;
   let latestStats: DiceStats | null = null;
@@ -35,6 +37,7 @@ async function start(): Promise<void> {
   () => {
     tracker?.reset();
     turnTimerTracker?.reset();
+    robberTracker?.reset();
     latestStats = null;
     finalized = false;
     overlay.setPlayerLuck([], false);
@@ -190,6 +193,10 @@ async function start(): Promise<void> {
       overlay.setTurnTimerStats(stats);
     });
     turnTimerTracker.start();
+    if (settings.robberTrackingEnabled && !robberTracker) {
+      robberTracker = new RobberTracker(document.body, (stats) => overlay.setRobberStats(stats));
+      robberTracker.start();
+    }
   };
 
   const attachAutoRoll = (): void => {
@@ -264,7 +271,7 @@ async function start(): Promise<void> {
 
   const discoveryObserver = new MutationObserver((mutations) => {
     const external = mutations.some(
-      (mutation) => !(mutation.target as Element).closest?.("#hexkit-overlay-host, #hexkit-integrated-host"),
+      (mutation) => !(mutation.target as Element).closest?.("#hexkit-overlay-host"),
     );
     if (external) {
       scheduleDiscovery();

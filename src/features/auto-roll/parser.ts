@@ -24,7 +24,7 @@ export function findRollDiceButton(root: HTMLElement): HTMLElement | null {
   if (prompt) return prompt;
   const clickables = Array.from(
     root.querySelectorAll<HTMLElement>('button, [role="button"], div, span'),
-  ).filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"));
+  ).filter((el) => !el.closest("#hexkit-overlay-host"));
   const byText = clickables
     .filter((el) => /^roll dice$/i.test((el.textContent ?? "").trim()))
     .sort((a, b) => (a.textContent ?? "").length - (b.textContent ?? "").length);
@@ -35,7 +35,7 @@ export function findRollDiceButton(root: HTMLElement): HTMLElement | null {
 
   for (const selector of ROLL_DICE_BUTTON_SELECTORS) {
     const button = Array.from(root.querySelectorAll<HTMLElement>(selector))
-      .find((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"));
+      .find((el) => !el.closest("#hexkit-overlay-host"));
     if (button && isVisible(button)) {
       const text = button.textContent?.toLowerCase() ?? "";
       const className = typeof button.className === "string" ? button.className.toLowerCase() : "";
@@ -127,7 +127,7 @@ export function getCurrentUserName(root: HTMLElement): string | null {
 
   for (const selector of userSelectors) {
     const element = Array.from(root.querySelectorAll<HTMLElement>(selector))
-      .find((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"));
+      .find((el) => !el.closest("#hexkit-overlay-host"));
     if (element) {
       const text = element.textContent?.trim();
       if (text && text.length > 0 && text.length < 30) {

@@ -52,7 +52,7 @@ export class AutoRollTracker {
       // Check if any mutation might indicate a turn change or dice roll
       let shouldCheck = false;
       for (const mutation of mutations) {
-        if ((mutation.target as Element).closest?.("#hexkit-overlay-host, #hexkit-integrated-host")) {
+        if ((mutation.target as Element).closest?.("#hexkit-overlay-host")) {
           continue;
         }
         if (mutation.type === "attributes" &&
