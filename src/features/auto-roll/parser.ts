@@ -1,4 +1,3 @@
-import type { ParsedTurnEvent, TurnTimerEventType } from "../turn-timer/types";
 import { findActivePlayer } from "../turn-timer/parser";
 
 // Selectors for the roll dice button in Colonist
@@ -16,7 +15,8 @@ const ROLL_DICE_BUTTON_SELECTORS = [
  */
 export function findRollDiceButton(root: HTMLElement): HTMLButtonElement | null {
   for (const selector of ROLL_DICE_BUTTON_SELECTORS) {
-    const button = root.querySelector<HTMLButtonElement>(selector);
+    const button = Array.from(root.querySelectorAll<HTMLButtonElement>(selector))
+      .find((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"));
     if (button && isVisible(button)) {
       // Additional check: make sure it's actually a roll button, not something else
       const text = button.textContent?.toLowerCase() ?? "";
@@ -91,7 +91,8 @@ export function getCurrentUserName(root: HTMLElement): string | null {
   ];
 
   for (const selector of userSelectors) {
-    const element = root.querySelector<HTMLElement>(selector);
+    const element = Array.from(root.querySelectorAll<HTMLElement>(selector))
+      .find((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"));
     if (element) {
       const text = element.textContent?.trim();
       if (text && text.length > 0 && text.length < 30) {

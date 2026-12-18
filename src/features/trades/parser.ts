@@ -24,20 +24,32 @@ const TRADE_SELECTORS = [
 
 export function findTradeElements(root: ParentNode): HTMLElement[] {
   const selector = TRADE_SELECTORS.join(",");
-  const elements = Array.from(root.querySelectorAll<HTMLElement>(selector));
-  console.debug("[TradeParser] findTradeElements selector:", selector, "found:", elements.length, "elements");
-  if (elements.length > 0) {
-    console.debug("[TradeParser] Found elements classes:", elements.map(e => e.className).join(", "));
+  return Array.from(root.querySelectorAll<HTMLElement>(selector))
+    .filter((element) => !element.closest("#hexkit-overlay-host, #hexkit-integrated-host"));
+}
+
+// Stable per-element ids for trades without data-trade-id/data-offer-id/id.
+// The old fallback used Date.now()+random (a new id every scan, so the
+// observer's processed-set never matched) and element.id is "" — not
+// nullish — when absent, so every id-less trade shared the id "".
+const elementIds = new WeakMap<HTMLElement, string>();
+let elementIdCounter = 0;
+function tradeElementId(element: HTMLElement): string {
+  const explicit = element.dataset.tradeId ?? element.dataset.offerId ?? (element.id || undefined);
+  if (explicit) return explicit;
+  let id = elementIds.get(element);
+  if (!id) {
+    id = `trade-element-${++elementIdCounter}`;
+    elementIds.set(element, id);
   }
-  return elements;
+  return id;
 }
 
 export function parseTradeElement(element: HTMLElement): TradeOffer | null {
   // Try data attributes first (legacy)
-  const id = element.dataset.tradeId ?? element.dataset.offerId ?? element.id ?? `trade-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const id = tradeElementId(element);
   const direction = element.dataset.direction?.toLowerCase();
 
-  console.debug("[TradeParser] Parsing trade element:", id, "classes:", element.className);
 
   // Parse from DOM structure
   const requested = parseRequestedFromDOM(element);
@@ -45,7 +57,6 @@ export function parseTradeElement(element: HTMLElement): TradeOffer | null {
   const inventory = parseInventoryFromDOM(element.ownerDocument);
   const rejectButton = findRejectButton(element);
 
-  console.debug("[TradeParser] Parsed - requested:", requested, "offered:", offered, "inventory:", inventory, "rejectButton:", !!rejectButton);
 
   // Determine if incoming: if we can identify the structure and it has requested resources
   // In Colonist UI, "receiving" half = what they want FROM you (your outgoing)
@@ -53,7 +64,6 @@ export function parseTradeElement(element: HTMLElement): TradeOffer | null {
   const isIncoming = direction === "incoming" || (requested && Object.keys(requested).length > 0);
 
   if (!isIncoming || !requested || Object.keys(requested).length === 0 || !inventory || !rejectButton) {
-    console.debug("[TradeParser] Trade element rejected - isIncoming:", isIncoming, "hasRequested:", requested && Object.keys(requested).length > 0, "hasInventory:", !!inventory, "hasRejectButton:", !!rejectButton);
     return null;
   }
 
@@ -72,12 +82,10 @@ function parseRequestedFromDOM(tradeElement: HTMLElement): ResourceMap {
   // "receiving" half = what they want FROM you (your outgoing/resources needed)
   const receivingHalf = tradeElement.querySelector<HTMLElement>("[class*='receivingHalf' i]");
   if (!receivingHalf) {
-    console.debug("[TradeParser] No receivingHalf found in trade element");
     return {};
   }
 
   const result = parseCardStack(receivingHalf);
-  console.debug("[TradeParser] parseRequestedFromDOM result:", result);
   return result;
 }
 
@@ -85,19 +93,16 @@ function parseOfferedFromDOM(tradeElement: HTMLElement): ResourceMap {
   // "giving" half = what they give TO you
   const givingHalf = tradeElement.querySelector<HTMLElement>("[class*='givingHalf' i]");
   if (!givingHalf) {
-    console.debug("[TradeParser] No givingHalf found in trade element");
     return {};
   }
 
   const result = parseCardStack(givingHalf);
-  console.debug("[TradeParser] parseOfferedFromDOM result:", result);
   return result;
 }
 
 function parseCardStack(container: HTMLElement): ResourceMap {
   const result: ResourceMap = {};
   const cards = Array.from(container.querySelectorAll<HTMLElement>("[data-card-enum]"));
-  console.debug("[TradeParser] parseCardStack found", cards.length, "cards in container");
 
   for (const card of cards) {
     const enumValue = card.dataset.cardEnum;
@@ -123,13 +128,11 @@ function parseInventoryFromDOM(doc: Document): ResourceMap | null {
   // Inventory is in #player-card-inventory
   const inventoryRoot = doc.querySelector<HTMLElement>("#player-card-inventory");
   if (!inventoryRoot) {
-    console.debug("[TradeParser] No #player-card-inventory found in document");
     return null;
   }
 
   const result: ResourceMap = {};
   const cards = Array.from(inventoryRoot.querySelectorAll<HTMLElement>("[data-card-enum]"));
-  console.debug("[TradeParser] parseInventoryFromDOM found", cards.length, "cards in inventory");
 
   for (const card of cards) {
     const enumValue = card.dataset.cardEnum;
@@ -147,15 +150,15 @@ function parseInventoryFromDOM(doc: Document): ResourceMap | null {
     result[resource] = (result[resource] ?? 0) + quantity;
   }
 
-  console.debug("[TradeParser] parseInventoryFromDOM result:", result);
-  return Object.keys(result).length > 0 ? result : null;
+  // An empty inventory is known-empty, not unknown: with no cards every
+  // request is unavailable, which is exactly when auto-reject should fire.
+  return result;
 }
 
 function findRejectButton(tradeElement: HTMLElement): HTMLButtonElement | null {
   // Look for the reject button (X icon) in the trade's right container
   const rightContainer = tradeElement.querySelector<HTMLElement>("[class*='rightContainer' i]");
   if (!rightContainer) {
-    console.debug("[TradeParser] No rightContainer found in trade element");
     return null;
   }
 
@@ -164,7 +167,6 @@ function findRejectButton(tradeElement: HTMLElement): HTMLButtonElement | null {
     'button:has(img[src*="icon_x"]), [class*="tradeButton" i]:has(img[src*="icon_x"])',
   );
   if (rejectBtn) {
-    console.debug("[TradeParser] Found reject button via icon_x selector");
     return rejectBtn;
   }
 
@@ -173,11 +175,9 @@ function findRejectButton(tradeElement: HTMLElement): HTMLButtonElement | null {
     'button[aria-label*="reject" i], button[aria-label*="decline" i]',
   );
   if (fallbackBtn) {
-    console.debug("[TradeParser] Found reject button via aria-label fallback");
     return fallbackBtn;
   }
 
-  console.debug("[TradeParser] No reject button found in rightContainer, buttons:", Array.from(rightContainer.querySelectorAll("button")).map(b => b.className + " " + b.outerHTML.slice(0, 100)));
   return null;
 }
 

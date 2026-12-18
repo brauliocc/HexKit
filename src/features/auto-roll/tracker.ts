@@ -1,4 +1,4 @@
-import type { AutoRollListener, AutoRollEvent, AutoRollEventType, AutoRollStats } from "./types";
+import type { AutoRollListener, AutoRollEvent, AutoRollStats } from "./types";
 import { findRollDiceButton, isRollButtonEnabled, isCurrentUserTurn, getCurrentUserName } from "./parser";
 
 /**
@@ -22,7 +22,6 @@ export class AutoRollTracker {
     this.root = root;
     this.listener = listener;
     this.currentUserName = getCurrentUserName(root);
-    console.debug("[HexKit:AutoRoll] Initialized for user:", this.currentUserName);
   }
 
   start(): void {
@@ -32,7 +31,6 @@ export class AutoRollTracker {
     this.isRunning = true;
     this.setupObserver();
     this.startPolling();
-    console.debug("[HexKit:AutoRoll] Started");
   }
 
   stop(): void {
@@ -42,7 +40,6 @@ export class AutoRollTracker {
     this.isRunning = false;
     this.teardownObserver();
     this.stopPolling();
-    console.debug("[HexKit:AutoRoll] Stopped");
   }
 
   private setupObserver(): void {
@@ -50,6 +47,9 @@ export class AutoRollTracker {
       // Check if any mutation might indicate a turn change or dice roll
       let shouldCheck = false;
       for (const mutation of mutations) {
+        if ((mutation.target as Element).closest?.("#hexkit-overlay-host, #hexkit-integrated-host")) {
+          continue;
+        }
         if (mutation.type === "attributes" &&
             (mutation.attributeName === "class" || mutation.attributeName === "aria-pressed" || mutation.attributeName === "disabled")) {
           shouldCheck = true;
@@ -109,7 +109,6 @@ export class AutoRollTracker {
     // Find the roll dice button
     const rollButton = findRollDiceButton(this.root);
     if (!rollButton) {
-      this.emitEvent({ type: "button-not-found", timestamp: Date.now(), playerName: this.currentUserName });
       return;
     }
 
@@ -126,7 +125,6 @@ export class AutoRollTracker {
 
     // Attempt to click the button
     try {
-      console.debug("[HexKit:AutoRoll] Clicking roll dice button for", this.currentUserName);
       rollButton.click();
       this.lastRollTime = now;
       this.totalAutoRolls++;

@@ -13,6 +13,9 @@ function copyManifest(): Plugin {
 }
 
 export default defineConfig({
+  // public/ holds source artwork (incl. a 573KB icon.jpeg); copying it into
+  // dist/ bloats the extension. Icons are copied explicitly by copyManifest.
+  publicDir: false,
   plugins: [copyManifest()],
   build: {
     emptyOutDir: true,

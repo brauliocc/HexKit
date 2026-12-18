@@ -27,16 +27,6 @@ const COLONIST_CHAT_SELECTORS = {
   maximizedClass: "maximized",
 } as const;
 
-// Trade observer selectors - expanded to catch Colonist's trade UI
-const TRADE_OBSERVER_SELECTORS = [
-  '[class*="tradeContainer" i]',
-  '[class*="tradeOffer" i]',
-  '[class*="trade-offer" i]',
-  '[data-testid*="trade" i]',
-  '[class*="gameTradeOffers" i]',
-  '[class*="tradeDialog" i]',
-] as const;
-
 const FEATURE_LABELS: Array<{ key: keyof Settings; label: string; description: string }> = [
   { key: "diceTrackingEnabled", label: "Dice statistics", description: "Track visible game rolls and compare them with the 2d6 distribution." },
   { key: "playerLuckEnabled", label: "Player luck", description: "Show current player roll stats during game and final summary at game end." },
@@ -79,6 +69,7 @@ export class HexKitOverlay {
   private readonly resetPositionButton: HTMLButtonElement;
   private readonly featureInputs = new Map<keyof Settings, HTMLInputElement>();
   private latestStats: DiceStats | null = null;
+  private finalized = false;
   private diceViewMode: DiceViewMode = "table";
   private expanded = false;
   private settingsOpen = false;
@@ -261,10 +252,19 @@ export class HexKitOverlay {
 
     this.settings = settings;
     this.root.toggleAttribute("data-panel-disabled", !settings.panelEnabled);
+    if (!settings.panelEnabled) {
+      this.expanded = false;
+      this.panel.hidden = true;
+      this.toggleButton.setAttribute("aria-expanded", "false");
+    }
     this.root.classList.toggle("compact", settings.compactMode);
-    this.playerLuckCard.hidden = !settings.playerLuckEnabled;
-    this.currentLuckContainer.hidden = !settings.playerLuckEnabled;
+    // Exactly one luck card at a time: live during the game, end-game after
+    // finalize. update() used to unhide both on every settings change.
+    this.playerLuckCard.hidden = !settings.playerLuckEnabled || !this.finalized;
+    this.currentLuckContainer.hidden = !settings.playerLuckEnabled || this.finalized;
     this.turnTimerCard.hidden = !settings.turnTimerEnabled;
+    const diceCard = this.shadow.querySelector<HTMLElement>(".dice-card");
+    if (diceCard) diceCard.hidden = !settings.diceTrackingEnabled;
     this.fullscreenButton.hidden = !settings.fullscreenEnabled;
     this.diceLegend.hidden = !settings.showDeviation;
 
@@ -347,7 +347,6 @@ export class HexKitOverlay {
       };
       // Use capture phase to intercept before Colonist's handler
       this.colonistFullscreenButton.addEventListener("click", this.colonistFullscreenHandler, true);
-      console.debug("[HexKit] Overrode Colonist fullscreen button click handler (capture phase)");
     } else {
       // Watch for it to appear
       if (!this.colonistFullscreenObserver) {
@@ -375,19 +374,20 @@ export class HexKitOverlay {
     this.diceViewButton.title = "Cycle dice view: table, bars, numbers, or bell curve";
     this.diceExplanation.textContent = explanationText(showObservedCounts, showExpectedCounts, showDeviation);
 
+    const inner = this.diceView.querySelector<HTMLElement>(".hk-dice-view-inner") ?? this.diceView;
     if (!showObservedCounts && !showExpectedCounts && !showDeviation) {
-      this.diceView.innerHTML = '<p class="empty-cell">Dice detail fields are hidden in settings.</p>';
+      inner.innerHTML = '<p class="empty-cell">Dice detail fields are hidden in settings.</p>';
       return;
     }
 
     if (this.diceViewMode === "bars") {
-      this.diceView.innerHTML = renderBarView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+      inner.innerHTML = renderBarView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
     } else if (this.diceViewMode === "numbers") {
-      this.diceView.innerHTML = renderNumberView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+      inner.innerHTML = renderNumberView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
     } else if (this.diceViewMode === "bell") {
-      this.diceView.innerHTML = renderBellCurveView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+      inner.innerHTML = renderBellCurveView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
     } else {
-      this.diceView.innerHTML = renderTableView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+      inner.innerHTML = renderTableView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
     }
   }
 
@@ -402,6 +402,7 @@ export class HexKitOverlay {
   }
 
   setPlayerLuck(players: PlayerLuck[], finalized = true): void {
+    this.finalized = finalized;
     // End-game luck card (finalized)
     this.playerLuckCard.hidden = !finalized || !this.settings.playerLuckEnabled;
     this.playersTable.innerHTML = players.length === 0
@@ -418,9 +419,11 @@ export class HexKitOverlay {
         </tr>
       `).join("");
 
-    // Current luck container (shows during game)
+    // Current luck container (shows during game). Render into the body
+    // element so the card heading is not wiped out.
     this.currentLuckContainer.hidden = finalized || !this.settings.playerLuckEnabled;
-    this.currentLuckContainer.innerHTML = players.length === 0
+    const currentLuckBody = this.currentLuckContainer.querySelector<HTMLElement>(".current-luck-body") ?? this.currentLuckContainer;
+    currentLuckBody.innerHTML = players.length === 0
       ? `<div class="empty-cell">No player-attributed rolls yet.</div>`
       : players.map((player) => `
         <div class="luck-row">
@@ -501,8 +504,17 @@ export class HexKitOverlay {
   }
 
   private toggleExpanded(): void {
+    if (!this.settings.panelEnabled) {
+      // The HK button is the way back: re-enable and open the panel instead
+      // of leaving the user trapped with only the options page.
+      this.expanded = true;
+      this.panel.hidden = false;
+      this.toggleButton.setAttribute("aria-expanded", "true");
+      void this.onSettingsPatch({ panelEnabled: true });
+      return;
+    }
     this.expanded = !this.expanded;
-    this.panel.hidden = !this.expanded || !this.settings.panelEnabled;
+    this.panel.hidden = !this.expanded;
     this.toggleButton.setAttribute("aria-expanded", String(this.expanded));
   }
 
@@ -599,7 +611,7 @@ export class HexKitOverlay {
                 <strong class="current-turn-display">No active turn</strong>
               </div>
             </div>
-            <p class="dice-explanation">Time tracked from turn start to dice roll. Current turn updates live.</p>
+            <p class="dice-explanation">Time tracked per turn, from turn start until the next player. Current turn updates live.</p>
             <div class="table-wrap">
               <table>
                 <thead><tr><th scope="col">Player</th><th scope="col">Turns</th><th scope="col">Avg time</th><th scope="col">Total time</th><th scope="col">Min</th><th scope="col">Max</th></tr></thead>
@@ -663,7 +675,6 @@ export class IntegratedChatPanel {
   private virtualScroller: HTMLElement | null = null;
   private chatBottomContainer: HTMLElement | null = null;
   private originalVirtualContainerDisplay: string = "";
-  private originalChatBottomDisplay: string = "";
   private chatSyncObserver: MutationObserver | null = null;
   private minimized: boolean = false;
   private chatMinimizeObserver: MutationObserver | null = null;
@@ -704,22 +715,12 @@ export class IntegratedChatPanel {
     this.diceTab.addEventListener("click", () => this.switchView("dice"));
     this.turnTimerTab.addEventListener("click", () => this.switchView("turn-timer"));
     this.diceViewButton.addEventListener("click", () => this.cycleDiceView());
-    this.host.querySelector<HTMLButtonElement>(".hk-reset")!.addEventListener("click", () => this.onReset());
-    this.host.querySelector<HTMLButtonElement>(".hk-finalize")!.addEventListener("click", () => this.onFinalize());
+    this.host.querySelectorAll<HTMLButtonElement>(".hk-reset").forEach((b) => b.addEventListener("click", () => this.onReset()));
+    this.host.querySelectorAll<HTMLButtonElement>(".hk-finalize").forEach((b) => b.addEventListener("click", () => this.onFinalize()));
 
     this.findChatContainer();
-    this.update(settings);
     this.switchView("chat"); // Start with chat view
-
-    // Auto-mount if setting is enabled and chat container found
-    if (this.settings.integratedChatPanel) {
-      if (this.chatContainer && this.virtualContainer && this.chatBottomContainer) {
-        this.mount();
-      } else {
-        // Schedule discovery if chat container not found yet
-        this.scheduleChatDiscovery();
-      }
-    }
+    this.update(settings);
   }
 
   private findChatContainer(): boolean {
@@ -751,14 +752,9 @@ export class IntegratedChatPanel {
       // Watch for chat minimize/maximize
       this.watchChatMinimize();
 
-      console.debug("[HexKit] Found chat container", this.chatContainer);
-      console.debug("[HexKit] Virtual container:", this.virtualContainer);
-      console.debug("[HexKit] Virtual scroller:", this.virtualScroller);
-      console.debug("[HexKit] Chat bottom container:", this.chatBottomContainer);
       return true;
     }
 
-    console.debug("[HexKit] Chat container not found yet");
     return false;
   }
 
@@ -766,11 +762,13 @@ export class IntegratedChatPanel {
     if (this.chatDiscoveryTimer !== null) return;
     this.chatDiscoveryTimer = window.setTimeout(() => {
       this.chatDiscoveryTimer = null;
-      const found = this.findChatContainer();
-      if (found && !this.isMounted && this.settings.integratedChatPanel) {
+      if (!this.settings.integratedChatPanel || this.isMounted) return;
+      if (this.findChatContainer() && this.virtualContainer) {
         this.mount();
+      } else {
+        this.scheduleChatDiscovery();
       }
-    }, 500);
+    }, 1000);
   }
 
   private watchChatMinimize(): void {
@@ -787,14 +785,12 @@ export class IntegratedChatPanel {
         // Chat was minimized - hide our panel but keep it mounted
         this.minimized = true;
         this.host.style.display = "none";
-        console.debug("[HexKit] Chat minimized, hiding integrated panel");
       } else if (!isMinimized && this.minimized) {
         // Chat was maximized - show our panel again
         this.minimized = false;
         if (this.settings.integratedChatPanel) {
           this.host.style.display = "flex";
         }
-        console.debug("[HexKit] Chat maximized, showing integrated panel");
       }
     });
 
@@ -814,45 +810,32 @@ export class IntegratedChatPanel {
     if (this.host.isConnected) return;
     this.ensureChatContainerFound();
 
-    if (this.chatContainer && this.virtualContainer && this.chatBottomContainer) {
-      // Save original display styles
-      this.originalVirtualContainerDisplay = this.virtualContainer.style.display || "";
-      this.originalChatBottomDisplay = this.chatBottomContainer.style.display || "";
-
-      // FIRST: Sync existing chat messages from virtualScroller BEFORE hiding it
-      this.syncChatMessages();
-
-      // THEN: Hide Colonist's original chat UI (virtual container and bottom input)
-      this.virtualContainer.style.display = "none";
-      this.chatBottomContainer.style.display = "none";
-
-      // Mount our panel in the chat container
-      this.chatContainer.appendChild(this.host);
-      this.isMounted = true;
-      console.debug("[HexKit] Integrated panel mounted in chat container");
-
-      // Start watching for new chat messages
-      this.startChatSync();
-
-      // Also do an immediate re-sync after a short delay (virtual list may render lazily)
-      this.scheduleSync();
-    } else if (this.chatContainer) {
-      // Fallback: append to chat container
-      this.chatContainer.appendChild(this.host);
-      this.isMounted = true;
-      console.debug("[HexKit] Integrated panel mounted to chat container (fallback)");
-      // Try to sync if virtualScroller exists
-      if (this.virtualScroller) {
-        this.syncChatMessages();
-        this.startChatSync();
-        this.scheduleSync();
-      }
-    } else {
-      // Final fallback: body
-      document.body.appendChild(this.host);
-      this.isMounted = true;
-      console.debug("[HexKit] Integrated panel mounted to body (chat container not found)");
+    if (!this.chatContainer || !this.virtualContainer) {
+      // No game chat on this page yet (e.g. homepage/lobby). Stay unmounted
+      // and keep looking; mounting to <body> dumped a full-height panel over
+      // the page and fed the mutation-observer feedback loop.
+      this.scheduleChatDiscovery();
+      return;
     }
+
+    this.originalVirtualContainerDisplay = this.virtualContainer.style.display || "";
+
+    // Mount before the chat input so Colonist's own input stays visible and
+    // usable below the panel. The old code hid the bottom container, which
+    // removed the only way to send chat messages.
+    if (this.chatBottomContainer && this.chatBottomContainer.parentElement === this.chatContainer) {
+      this.chatContainer.insertBefore(this.host, this.chatBottomContainer);
+    } else {
+      this.chatContainer.appendChild(this.host);
+    }
+    this.isMounted = true;
+
+    // Sync existing messages, then hide Colonist's virtualized list (our
+    // chat view mirrors it).
+    this.syncChatMessages();
+    this.virtualContainer.style.display = "none";
+    this.startChatSync();
+    this.scheduleSync();
     this.refreshTheme();
 
     // Ensure dice view is scrollable and stats are rendered if we have them
@@ -879,7 +862,6 @@ export class IntegratedChatPanel {
     if (this.virtualScroller) targets.push(this.virtualScroller);
     if (this.virtualContainer) targets.push(this.virtualContainer);
     if (targets.length === 0) {
-      console.debug("[HexKit] No virtual scroller/container to watch for chat sync");
       return;
     }
 
@@ -897,7 +879,6 @@ export class IntegratedChatPanel {
       });
     }
 
-    console.debug("[HexKit] Started chat sync observer on", targets.length, "targets");
 
     // Initial sync
     this.syncChatMessages();
@@ -925,13 +906,12 @@ export class IntegratedChatPanel {
   }
 
   private syncChatMessages(): void {
-    if (!this.chatMessagesContainer || !this.isMounted) return;
+    if (!this.chatMessagesContainer || !this.host.isConnected) return;
 
     // Check both virtualScroller and virtualContainer for messages
     // (virtualized list might render in either depending on Colonist version)
     const sources = [this.virtualScroller, this.virtualContainer].filter(Boolean) as HTMLElement[];
     if (sources.length === 0) {
-      console.debug("[HexKit] No virtual scroller/container found for sync");
       return;
     }
 
@@ -947,7 +927,6 @@ export class IntegratedChatPanel {
     }
 
     if (messages && messages.length > 0) {
-      console.debug("[HexKit] Syncing", messages.length, "chat messages from", sourceUsed?.className);
       this.chatMessagesContainer.innerHTML = "";
       messages.forEach((msg) => {
         const clone = msg.cloneNode(true) as HTMLElement;
@@ -968,7 +947,6 @@ export class IntegratedChatPanel {
         loadingPlaceholder.remove();
       }
     } else {
-      console.debug("[HexKit] No chat messages found with [data-index] in virtual scroller/container");
     }
   }
 
@@ -987,39 +965,38 @@ export class IntegratedChatPanel {
     }
     this.stopPeriodicSync();
 
+    if (this.syncTimer !== null) {
+      window.clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
+
     // Restore Colonist's original chat UI
     if (this.virtualContainer) {
       this.virtualContainer.style.display = this.originalVirtualContainerDisplay || "";
-    }
-    if (this.chatBottomContainer) {
-      this.chatBottomContainer.style.display = this.originalChatBottomDisplay || "";
     }
 
     if (this.host.isConnected) {
       this.host.remove();
     }
     this.isMounted = false;
-    console.debug("[HexKit] Integrated panel unmounted, original chat restored");
   }
 
   update(settings: Settings): void {
-    const wasEnabled = this.isMounted && this.host.style.display !== "none";
     this.settings = settings;
-    const nowEnabled = settings.integratedChatPanel;
 
-    if (nowEnabled && !wasEnabled) {
-      // Enable: mount if not already mounted
-      if (!this.isMounted) {
-        this.mount();
-      } else {
-        this.host.style.display = "flex";
-      }
-    } else if (!nowEnabled && wasEnabled) {
-      // Disable: unmount and restore original chat
+    if (settings.integratedChatPanel && !this.isMounted) {
+      this.mount();
+    } else if (!settings.integratedChatPanel && this.isMounted) {
       this.unmount();
-    } else if (nowEnabled && this.minimized) {
-      // Enabled but chat is minimized - keep hidden
+    } else if (settings.integratedChatPanel && this.minimized) {
       this.host.style.display = "none";
+    }
+
+    // The turn-timer tab follows the setting, not whether stats have arrived.
+    this.turnTimerTab.hidden = !settings.turnTimerEnabled;
+    this.turnTimerContainer.hidden = !settings.turnTimerEnabled;
+    if (!settings.turnTimerEnabled && this.currentView === "turn-timer") {
+      this.switchView("chat");
     }
 
     if (this.latestStats) {
@@ -1028,7 +1005,7 @@ export class IntegratedChatPanel {
   }
 
   setStatus(message: string): void {
-    this.status.textContent = message;
+    this.host.querySelectorAll<HTMLElement>(".hk-status").forEach((el) => { el.textContent = message; });
   }
 
   setDiceStats(stats: DiceStats): void {
@@ -1111,7 +1088,8 @@ export class IntegratedChatPanel {
   setPlayerLuck(players: PlayerLuck[], finalized = true): void {
     // End-game luck (finalized)
     this.playerLuckContainer.hidden = !finalized || !this.settings.playerLuckEnabled;
-    this.playerLuckContainer.innerHTML = players.length === 0
+    const playerLuckBody = this.playerLuckContainer.querySelector<HTMLElement>(".hk-player-luck-body") ?? this.playerLuckContainer;
+    playerLuckBody.innerHTML = players.length === 0
       ? `<div class="empty-cell">No player-attributed rolls yet.</div>`
       : players.map((player) => `
         <div class="luck-row">
@@ -1124,7 +1102,8 @@ export class IntegratedChatPanel {
 
     // Current luck (during game)
     this.currentLuckContainer.hidden = finalized || !this.settings.playerLuckEnabled;
-    this.currentLuckContainer.innerHTML = players.length === 0
+    const currentLuckBody = this.currentLuckContainer.querySelector<HTMLElement>(".hk-current-luck-body") ?? this.currentLuckContainer;
+    currentLuckBody.innerHTML = players.length === 0
       ? `<div class="empty-cell">No player-attributed rolls yet.</div>`
       : players.map((player) => `
         <div class="luck-row">
@@ -1250,7 +1229,7 @@ export class IntegratedChatPanel {
           <header class="hk-dice-header">
             <span>Turn Timer</span>
           </header>
-          <p class="hk-dice-explanation">Time tracked from turn start to dice roll. Current turn updates live.</p>
+          <p class="hk-dice-explanation">Time tracked per turn, from turn start until the next player. Current turn updates live.</p>
           <div class="hk-turn-timer-container" hidden>
             <div class="hk-current-turn-display hk-current-turn-waiting">Waiting for turn data...</div>
             <div class="hk-turn-timer-inner">
@@ -1273,6 +1252,7 @@ export class IntegratedChatPanel {
 }
 
 const INTEGRATED_STYLES = `
+  #hexkit-integrated-host { display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .hk-root {
     font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     font-size: 13px;
@@ -1281,8 +1261,8 @@ const INTEGRATED_STYLES = `
     border-radius: 0;
     display: flex;
     flex-direction: column;
-    height: 100%;
-    min-height: 300px;
+    flex: 1;
+    min-height: 0;
   }
 
   .hk-view-tabs {
@@ -1604,7 +1584,7 @@ const INTEGRATED_STYLES = `
   .bar-key.actual { background: var(--colonist-accent); }
   .bar-key.expected { background: var(--colonist-text); opacity: 0.5; width: 2px; }
   .bar-list { display: grid; gap: 6px; padding: 0 0 8px; }
-  .bar-row { align-items: center; display: grid; gap: 8px; grid-template-columns: 24px minmax(0, 1fr) auto; min-height: 18px; }
+  .bar-row { align-items: center; display: grid; gap: 8px; grid-template-columns: 24px minmax(0, 1fr) auto auto; min-height: 18px; }
   .bar-sum { font-size: 11px; font-weight: 700; color: var(--colonist-text); width: 24px; text-align: right; }
   .bar-track { background: var(--colonist-surface-strong); border-radius: 4px; height: 10px; min-width: 0; position: relative; }
   .bar-fill { border-radius: 4px; display: block; height: 100%; min-width: 2px; transition: width 0.2s ease; }
@@ -1873,7 +1853,7 @@ const INTEGRATED_STYLES = `
   .bar-key.actual { background: var(--colonist-accent); margin-left: 2px; }
   .bar-key.expected { background: var(--colonist-text); margin-left: 5px; opacity: .65; width: 2px; }
   .bar-list { display: grid; gap: 5px; padding: 0 0 11px; }
-  .bar-row { align-items: center; display: grid; gap: 6px; grid-template-columns: 18px minmax(0, 1fr) auto; min-height: 15px; }
+  .bar-row { align-items: center; display: grid; gap: 6px; grid-template-columns: 18px minmax(0, 1fr) auto auto; min-height: 15px; }
   .bar-sum { font-size: 10px; font-weight: 700; }
   .bar-track { background: var(--colonist-surface-strong); border-radius: 4px; height: 9px; min-width: 0; position: relative; }
   .bar-fill { border-radius: 4px; display: block; height: 100%; min-width: 2px; }
@@ -2284,8 +2264,10 @@ const STYLES = `
     --hexkit-shadow: 0 18px 48px rgba(0, 0, 0, .38);
   }
 
-  /* Colonist theme variables (matched from Colonist CSS) */
-  .root.integrated {
+  /* Colonist theme variables (matched from Colonist CSS). Defined on .root
+     (not just .root.integrated) because the shared dice-view renderers
+     reference them in the floating panel too. */
+  .root {
     --colonist-bg: var(--hexkit-bg);
     --colonist-surface: var(--hexkit-surface);
     --colonist-surface-strong: var(--hexkit-surface-strong);
@@ -2301,7 +2283,7 @@ const STYLES = `
     --colonist-green: #4a9b4a;
   }
 
-  :host([data-theme="dark"]) .root.integrated {
+  :host([data-theme="dark"]) .root {
     --colonist-bg: #18202b;
     --colonist-surface: #202a38;
     --colonist-surface-strong: #293548;
@@ -2327,7 +2309,9 @@ const STYLES = `
     border-radius: 18px;
     box-shadow: var(--hexkit-shadow);
     margin-top: 10px;
-    overflow: hidden;
+    max-height: calc(100vh - 96px);
+    overflow-x: hidden;
+    overflow-y: auto;
     width: min(340px, calc(100vw - 32px));
     position: relative;
   }
@@ -2372,7 +2356,9 @@ const STYLES = `
     border-radius: 18px;
     box-shadow: var(--hexkit-shadow);
     margin-top: 10px;
-    overflow: hidden;
+    max-height: calc(100vh - 96px);
+    overflow-x: hidden;
+    overflow-y: auto;
     position: relative;
     width: min(340px, calc(100vw - 32px));
   }
@@ -2447,7 +2433,7 @@ const STYLES = `
   .bar-key.actual { background: var(--hexkit-accent); margin-left: 2px; }
   .bar-key.expected { background: var(--hexkit-text); margin-left: 5px; opacity: .65; width: 2px; }
   .bar-list { display: grid; gap: 5px; padding: 0 12px 11px; }
-  .bar-row { align-items: center; display: grid; gap: 6px; grid-template-columns: 18px minmax(0, 1fr) auto; min-height: 15px; }
+  .bar-row { align-items: center; display: grid; gap: 6px; grid-template-columns: 18px minmax(0, 1fr) auto auto; min-height: 15px; }
   .bar-sum { font-size: 10px; font-weight: 700; }
   .bar-track { background: var(--hexkit-surface-strong); border-radius: 4px; height: 9px; min-width: 0; position: relative; }
   .bar-fill { border-radius: 4px; display: block; height: 100%; min-width: 2px; }
@@ -2469,6 +2455,26 @@ const STYLES = `
   .panel-actions { border-top: 1px solid var(--hexkit-border); display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px 14px; }
   .secondary-button { background: transparent; border: 1px solid var(--hexkit-border); border-radius: 8px; color: var(--hexkit-muted); font-size: 11px; padding: 7px 10px; }
   .secondary-button:hover, .secondary-button:focus-visible { background: var(--hexkit-surface); color: var(--hexkit-text); outline: none; }
+
+  /* Bell curve (floating panel; integrated panel has its own copy) */
+  .bell-curve-container { display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 0 12px 11px; }
+  .bell-legend { display: flex; flex-wrap: wrap; gap: 12px; padding: 4px 0; font-size: 10px; color: var(--hexkit-muted); }
+  .bell-legend-item { display: flex; align-items: center; gap: 4px; }
+  .bell-legend-color { width: 16px; height: 8px; border-radius: 2px; }
+  .bell-legend-color.observed { background: var(--hexkit-accent); }
+  .bell-legend-color.expected { background: var(--hexkit-text); opacity: 0.65; }
+  .bell-legend-color.above { background: #42ae72; }
+  .bell-legend-color.average { background: var(--hexkit-accent); }
+  .bell-legend-color.below { background: #dc5f68; }
+  .bell-bars { display: flex; flex-direction: column; gap: 4px; }
+  .bell-bar { display: flex; align-items: center; gap: 8px; height: 22px; }
+  .bell-label { font-weight: 700; font-size: 12px; color: var(--hexkit-text); width: 32px; text-align: right; flex-shrink: 0; padding-right: 8px; }
+  .bell-track { flex: 1; height: 100%; background: var(--hexkit-surface-strong); border-radius: 4px; position: relative; overflow: hidden; min-width: 0; }
+  .bell-fill-observed { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; opacity: 0.95; transition: width 0.3s ease; }
+  .bell-fill-expected { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--hexkit-text); opacity: 0.8; pointer-events: none; z-index: 3; }
+  .bell-value { font-size: 10px; color: var(--hexkit-muted); min-width: 60px; text-align: right; font-variant-numeric: tabular-nums; padding-left: 8px; }
+  .bell-ratio { font-size: 9px; color: var(--hexkit-accent); margin-left: 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
   .settings-panel { border-top: 1px solid var(--hexkit-border); padding-bottom: 14px; max-height: 400px; overflow: auto; }
   .setting-list { padding: 0 14px; }
   .setting-row { align-items: flex-start; display: flex; gap: 10px; padding: 9px 0; }
@@ -2478,7 +2484,11 @@ const STYLES = `
   .setting-row small { color: var(--hexkit-muted); font-size: 11px; line-height: 1.35; margin-top: 2px; }
   .main-setting { border-bottom: 1px solid var(--hexkit-border); margin: 0 14px; padding: 0 0 10px; }
   .settings-note { color: var(--hexkit-muted); font-size: 10px; margin: 5px 14px 0; }
-  .compact .panel { width: min(300px, calc(100vw - 32px)); }
+  .compact .panel { width: min(300px, calc(100vw - 32px)); font-size: 12px; }
+  .compact .panel-header { padding: 10px 12px 8px; }
+  .compact .summary-card { padding: 8px 10px; }
+  .compact .dice-card, .compact .player-luck-card, .compact .current-luck-container, .compact .turn-timer-card { margin: 0 8px 6px; }
+  .compact .summary-card, .compact .placeholder-card { margin: 0 8px 6px; }
   [data-panel-disabled="true"] .panel { display: none; }
 
   /* Minimized panel state */

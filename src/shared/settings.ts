@@ -137,6 +137,14 @@ export function subscribeToSettings(listener: (settings: Partial<Settings>) => v
         (patch as Record<string, unknown>)[key] = change.newValue;
       }
     }
+    // Panel position lives in NUMBER_KEYS; without forwarding these, an
+    // options-page "Reset defaults" never moves an already-open panel.
+    for (const key of NUMBER_KEYS) {
+      const change = changes[key];
+      if (change && typeof change.newValue === "number" && Number.isFinite(change.newValue)) {
+        (patch as Record<string, unknown>)[key] = change.newValue;
+      }
+    }
 
     if (Object.keys(patch).length > 0) {
       listener(patch);

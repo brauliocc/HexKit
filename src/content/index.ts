@@ -5,7 +5,6 @@ import { TurnTimerTracker } from "../features/turn-timer";
 import { AutoRollTracker } from "../features/auto-roll";
 import type { DiceStats } from "../features/dice/types";
 import type { TurnTimerStats } from "../features/turn-timer/types";
-import type { AutoRollStats } from "../features/auto-roll/types";
 import { loadSettings, sanitizeSettings, saveSettings, subscribeToSettings, type Settings } from "../shared/settings";
 import { findDiceHistoryRoot, findGameEndSignal, hasVisibleGameEndText } from "./dom-discovery";
 import { HexKitOverlay, IntegratedChatPanel } from "./ui/overlay";
@@ -13,9 +12,7 @@ import { HexKitOverlay, IntegratedChatPanel } from "./ui/overlay";
 const SUPPORTED_HOSTS = new Set(["colonist.io", "www.colonist.io"]);
 
 async function start(): Promise<void> {
-  console.debug("[HexKit] Content script starting on", window.location.hostname);
   if (!SUPPORTED_HOSTS.has(window.location.hostname) || document.getElementById("hexkit-overlay-host")) {
-    console.debug("[HexKit] Early exit: unsupported host or already loaded");
     return;
   }
 
@@ -40,6 +37,7 @@ async function start(): Promise<void> {
       },
       () => {
         tracker?.reset();
+        turnTimerTracker?.reset();
         latestStats = null;
         finalized = false;
         overlay.setPlayerLuck([], false);
@@ -68,11 +66,15 @@ async function start(): Promise<void> {
         });
       });
       integratedPanel.mount();
-      console.debug("[HexKit] Integrated chat panel mounted");
+      // A panel created mid-game starts empty; push the current stats so the
+      // dice tab is not blank until the next roll.
+      if (latestStats) {
+        integratedPanel.setDiceStats(latestStats);
+        integratedPanel.setPlayerLuck(latestStats.players, finalized);
+      }
     } else if (!settings.integratedChatPanel && integratedPanel) {
       integratedPanel.unmount();
       integratedPanel = null;
-      console.debug("[HexKit] Integrated chat panel unmounted");
     }
   };
 
@@ -83,6 +85,7 @@ async function start(): Promise<void> {
   },
   () => {
     tracker?.reset();
+    turnTimerTracker?.reset();
     latestStats = null;
     finalized = false;
     overlay.setPlayerLuck([], false);
@@ -170,24 +173,25 @@ async function start(): Promise<void> {
     const historyRoot = findDiceHistoryRoot();
     if (!historyRoot || historyRoot === trackedRoot) {
       if (!historyRoot) {
-        overlay.setStatus("Waiting for a visible dice history.");
-        console.debug("[HexKit] Dice history root not found");
-      } else {
-        console.debug("[HexKit] Dice history root already tracked");
+        overlay.setStatus("Waiting for a game — dice tracking starts when a game feed appears.");
+        integratedPanel?.setStatus("Waiting for a game — dice tracking starts when a game feed appears.");
       }
       return;
     }
 
-    console.debug("[HexKit] Attaching dice tracker to history root", historyRoot);
+    // New feed root = new game: drop the previous game's stats/finalized flag.
     stopTracker();
+    latestStats = null;
+    finalized = false;
+    overlay.setPlayerLuck([], false);
+    integratedPanel?.setPlayerLuck([], false);
     trackedRoot = historyRoot;
+    overlay.setStatus("Tracking dice rolls in this game.");
+    integratedPanel?.setStatus("Tracking dice rolls in this game.");
     tracker = new DiceTracker(historyRoot, (stats, event) => {
       latestStats = stats;
       overlay.setDiceStats(stats);
       integratedPanel?.setDiceStats(stats);
-      if (event) {
-        console.debug("[HexKit] New dice event:", event.playerName, event.total, event.dice);
-      }
       if (finalized && settings.playerLuckEnabled) {
         overlay.setPlayerLuck(stats.players, true);
         integratedPanel?.setPlayerLuck(stats.players, true);
@@ -244,7 +248,6 @@ async function start(): Promise<void> {
     const signal = findGameEndSignal();
     const text = hasVisibleGameEndText();
     if (signal || text) {
-      console.debug("[HexKit] Game end detected - signal:", !!signal, "text:", !!text);
       finalized = true;
       overlay.setPlayerLuck(latestStats?.players ?? [], true);
       overlay.setStatus("Game ended. Player luck is based on recorded rolls.");
@@ -287,7 +290,14 @@ async function start(): Promise<void> {
     themeObserver.observe(document.body, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
   }
 
-  const discoveryObserver = new MutationObserver(() => scheduleDiscovery());
+  const discoveryObserver = new MutationObserver((mutations) => {
+    const external = mutations.some(
+      (mutation) => !(mutation.target as Element).closest?.("#hexkit-overlay-host, #hexkit-integrated-host"),
+    );
+    if (external) {
+      scheduleDiscovery();
+    }
+  });
   if (document.body) {
     discoveryObserver.observe(document.body, { childList: true, subtree: true });
   }

@@ -28,7 +28,9 @@ export class DiceTracker {
 
   reset(): void {
     this.events.length = 0;
-    this.seen.clear();
+    // Keep `seen`: the rolls already visible in the feed must not be
+    // re-counted on the next mutation. Clearing it made "Reset game data"
+    // undo itself as soon as any new chat message arrived.
     this.emit();
   }
 
@@ -38,9 +40,6 @@ export class DiceTracker {
 
   private scan(): void {
     const candidates = this.getCandidates();
-    if (candidates.length > 0) {
-      console.debug("[HexKit] Tracker scanning", candidates.length, "candidates");
-    }
     let added: RollEvent | undefined;
 
     for (const element of candidates) {
