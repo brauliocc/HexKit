@@ -437,18 +437,25 @@ export function countResourceAlts(alts: string[]): ResourceMap {
 export function parseWantsToGiveRow(row: HTMLElement): { offered: ResourceMap; requested: ResourceMap } | null {
   const text = row.textContent ?? "";
   if (!/wants to give/i.test(text)) return null;
-  const forEl = Array.from(row.querySelectorAll<HTMLElement>("div, span"))
-    .filter((el) => /(^|\s)for(\s|$)/i.test((el.textContent ?? "").trim()))
-    .sort((a, b) => (a.textContent ?? "").length - (b.textContent ?? "").length)[0];
+  // Separator is often a bare text node "for". (Previous element search
+  // matched the row itself, classifying every img as requested.)
+  let separator: Node | null = null;
+  const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+  let node: Node | null;
+  while ((node = walker.nextNode())) {
+    if (/^\s*for\s*$/i.test(node.textContent ?? "")) { separator = node; break; }
+  }
+  if (!separator) {
+    separator = Array.from(row.querySelectorAll<HTMLElement>("div, span"))
+      .filter((el) => el.querySelectorAll("img").length === 0)
+      .filter((el) => /^\s*for\s*$/i.test(el.textContent ?? ""))
+      .sort((a, b) => (a.textContent ?? "").length - (b.textContent ?? "").length)[0] ?? null;
+  }
   const images = Array.from(row.querySelectorAll<HTMLImageElement>("img"))
     .filter((img) => resourceFromString(`${img.alt} ${img.src}`));
-  if (images.length === 0) return null;
-  if (!forEl) {
-    // No separator found: cannot tell direction, fail closed.
-    return null;
-  }
-  const before = images.filter((img) => !(forEl.compareDocumentPosition(img) & Node.DOCUMENT_POSITION_FOLLOWING));
-  const after = images.filter((img) => Boolean(forEl.compareDocumentPosition(img) & Node.DOCUMENT_POSITION_FOLLOWING));
+  if (images.length === 0 || !separator) return null;
+  const before = images.filter((img) => Boolean(separator!.compareDocumentPosition(img) & Node.DOCUMENT_POSITION_PRECEDING));
+  const after = images.filter((img) => Boolean(separator!.compareDocumentPosition(img) & Node.DOCUMENT_POSITION_FOLLOWING));
   const offered = countResourceAlts(before.map((i) => `${i.alt} ${i.src}`));
   const requested = countResourceAlts(after.map((i) => `${i.alt} ${i.src}`));
   return Object.keys(requested).length > 0 ? { offered, requested } : null;

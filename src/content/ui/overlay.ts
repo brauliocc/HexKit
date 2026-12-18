@@ -1,3 +1,4 @@
+declare const __HEXKIT_BUILD__: string;
 import type { DiceStats, DiceStatus, PlayerLuck } from "../../features/dice/types";
 import { deviationRatio } from "../../features/dice/statistics";
 import type { PlayerRobberStats } from "../../features/robber/parser";
@@ -130,7 +131,7 @@ export class HexKitOverlay {
     });
 
     this.toggleButton.addEventListener("click", () => this.toggleExpanded());
-    this.settingsButton.addEventListener("click", () => this.selectTab("settings", true));
+    this.settingsButton.addEventListener("click", () => { this.expanded = true; this.panel.hidden = false; this.selectTab("settings", true); });
     this.closeSettingsButton.addEventListener("click", () => this.closeSettings());
     this.shadow.querySelector<HTMLButtonElement>(".reset-button")!.addEventListener("click", () => this.onReset());
     this.shadow.querySelector<HTMLButtonElement>(".finalize-button")!.addEventListener("click", () => this.onFinalize());
@@ -149,6 +150,7 @@ export class HexKitOverlay {
   }
 
   private tabCards = new Map<string, HTMLElement[]>();
+  private currentTab = "dice";
   private tabButtons = new Map<string, HTMLButtonElement>();
 
   private setupTabs(): void {
@@ -158,7 +160,7 @@ export class HexKitOverlay {
     bar.setAttribute("role", "tablist");
     const defs: Array<[string, string, string[]]> = [
       ["dice", "Dice", [".dice-card"]],
-      ["players", "Players", [".player-luck-card"]],
+      ["players", "Players", [".player-luck-card", ".current-luck-container"]],
       ["timer", "Timer", [".turn-timer-card"]],
       ["robber", "Robber", [".robber-card"]],
       ["settings", "Settings", [".settings-panel"]],
@@ -190,6 +192,7 @@ export class HexKitOverlay {
       settings: true,
     };
     if (!enabled[tab]) tab = "settings";
+    this.currentTab = tab;
     for (const [key, cards] of this.tabCards) {
       const active = key === tab;
       for (const card of cards) card.hidden = !active || !enabled[key];
@@ -197,6 +200,7 @@ export class HexKitOverlay {
       if (btn) { btn.hidden = !enabled[key]; btn.setAttribute("aria-selected", String(active)); btn.classList.toggle("tab-active", active); }
     }
     this.settingsOpen = tab === "settings";
+    this.panel.scrollTop = 0;
     if (persist && this.settings.panelTab !== tab) void this.onSettingsPatch({ panelTab: tab });
   }
 
@@ -479,7 +483,7 @@ export class HexKitOverlay {
   setPlayerLuck(players: PlayerLuck[], finalized = true): void {
     this.finalized = finalized;
     // End-game luck card (finalized)
-    this.playerLuckCard.hidden = !finalized || !this.settings.playerLuckEnabled;
+    this.playerLuckCard.hidden = !finalized || !this.settings.playerLuckEnabled || this.currentTab !== "players";
     this.playersTable.innerHTML = players.length === 0
       ? `<tr><td class="empty-cell" colspan="4">No player-attributed rolls yet.</td></tr>`
       : players.map((player) => `
@@ -496,7 +500,7 @@ export class HexKitOverlay {
 
     // Current luck container (shows during game). Render into the body
     // element so the card heading is not wiped out.
-    this.currentLuckContainer.hidden = finalized || !this.settings.playerLuckEnabled;
+    this.currentLuckContainer.hidden = finalized || !this.settings.playerLuckEnabled || this.currentTab !== "players";
     const currentLuckBody = this.currentLuckContainer.querySelector<HTMLElement>(".current-luck-body") ?? this.currentLuckContainer;
     currentLuckBody.innerHTML = players.length === 0
       ? `<div class="empty-cell">No player-attributed rolls yet.</div>`
@@ -515,7 +519,7 @@ export class HexKitOverlay {
       this.turnTimerCard.hidden = true;
       return;
     }
-    this.turnTimerCard.hidden = false;
+    this.turnTimerCard.hidden = this.currentTab !== "timer";
 
     // Current turn display
     if (stats.currentPlayer && stats.currentTurnStartTime) {
@@ -565,7 +569,7 @@ export class HexKitOverlay {
     const card = this.shadow.querySelector<HTMLDivElement>(".robber-card");
     const body = this.shadow.querySelector<HTMLTableSectionElement>(".robber-table-body");
     if (!card || !body) return;
-    card.hidden = !this.settings.robberTrackingEnabled;
+    card.hidden = !this.settings.robberTrackingEnabled || this.currentTab !== "robber";
     body.innerHTML = players.length === 0
       ? `<tr><td class="empty-cell" colspan="5">No robber events recorded yet.</td></tr>`
       : players.map((p) => `<tr><th scope="row">${escapeText(p.playerName)}</th><td>${p.stolenFromTimes}</td><td>${p.stolenCards}</td><td>${p.blocks}</td><td>${p.resourcesMissed}</td></tr>`).join("");
@@ -659,7 +663,7 @@ export class HexKitOverlay {
                 <button class="view-button dice-view-button" type="button">View: table</button>
               </div>
             </div>
-            <p class="dice-explanation">Now = observed count across all tracked players. Expected = total tracked rolls × the standard 2d6 chance for that sum.</p>
+            <p class="dice-explanation">Now = observed count. Expected = rolls × 2d6 chance. Ratio in ( ) = observed % ÷ expected % (1.00 = exactly as expected).</p>
             <div class="dice-view">
               <div class="table-wrap"><table><thead><tr><th scope="col">Sum</th><th scope="col">Now</th><th scope="col">Expected</th><th scope="col">Chance</th><th scope="col">Δ / status</th></tr></thead><tbody><tr><td class="empty-cell" colspan="5">Waiting for a visible dice event.</td></tr></tbody></table></div>
             </div>
@@ -714,6 +718,7 @@ export class HexKitOverlay {
               <tbody class="robber-table-body"></tbody>
             </table></div>
           </div>
+          <p class="build-stamp">HexKit build ${typeof __HEXKIT_BUILD__ !== "undefined" ? __HEXKIT_BUILD__ : "dev"}</p>
           <div class="panel-actions">
             <button class="secondary-button fullscreen-button" type="button" aria-pressed="false">Fullscreen</button>
             <button class="secondary-button finalize-button" type="button">Finalize game</button>

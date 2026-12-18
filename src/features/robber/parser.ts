@@ -9,14 +9,23 @@
 export type RobberEvent =
   | { kind: "steal"; thief: string; victim: string; cards: number }
   | { kind: "robberMoved"; player: string }
-  | { kind: "blocked"; victim: string; resource: string | null; count: number };
+  | { kind: "blocked"; victim: string; resource: string | null; count: number }
+  | { kind: "robberPlaced"; player: string; tile: string }
+  | { kind: "tileBlocked"; tile: string; resource: string | null }
+  | { kind: "knight"; player: string };
 
 const RESOURCES = ["lumber", "brick", "wool", "grain", "ore"];
 
 export function parseRobberLogText(text: string): RobberEvent | null {
   const t = text.replace(/\s+/g, " ").trim();
-  let m = t.match(/^(.+?)\s+stole\s+(?:(\d+)\s+cards?\s+|a card\s+)?from\s+(.+?)\.?$/i);
+  let m = t.match(/^(.+?)\s+stole\s+(?:(\d+)\s+cards?\s+|a card\s+|Resource Card\s+)?from\s+(.+?)\.?$/i);
   if (m) return { kind: "steal", thief: m[1].trim(), victim: m[3].trim(), cards: m[2] ? Number(m[2]) : 1 };
+  m = t.match(/^(.+?)\s+moved Robber\b.*?to\s+(?:prob_(\d+)\s+)?(lumber|brick|wool|grain|ore)?/i);
+  if (m) return { kind: "robberPlaced", player: m[1].trim(), tile: `${m[2] ?? "?"} ${m[3]?.toLowerCase() ?? ""}`.trim() };
+  m = t.match(/^(?:prob_(\d+)\s+)?(lumber|brick|wool|grain|ore)?\s*(?:tile\s+)?is blocked by the Robber/i);
+  if (m) return { kind: "tileBlocked", tile: `${m[1] ?? "?"} ${m[2]?.toLowerCase() ?? ""}`.trim(), resource: m[2]?.toLowerCase() ?? null };
+  m = t.match(/^(.+?)\s+used Knight/i);
+  if (m) return { kind: "knight", player: m[1].trim() };
   m = t.match(/^(.+?)\s+(?:moved|placed)\s+the robber/i);
   if (m) return { kind: "robberMoved", player: m[1].trim() };
   m = t.match(/robber blocked\s+(.+?)(?:'s)?\s+(lumber|brick|wool|grain|ore)?/i);
@@ -33,6 +42,7 @@ export type PlayerRobberStats = {
   stolenCards: number;
   stealsMade: number;
   robberMoves: number;
+  knightsUsed: number;
   blocks: number;
   resourcesMissed: number;
   missedByResource: Record<string, number>;
@@ -44,7 +54,7 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
     const key = name.trim().toLowerCase();
     let s = by.get(key);
     if (!s) {
-      s = { playerName: name.trim(), stolenFromTimes: 0, stolenCards: 0, stealsMade: 0, robberMoves: 0, blocks: 0, resourcesMissed: 0, missedByResource: {} };
+      s = { playerName: name.trim(), stolenFromTimes: 0, stolenCards: 0, stealsMade: 0, robberMoves: 0, knightsUsed: 0, blocks: 0, resourcesMissed: 0, missedByResource: {} };
       by.set(key, s);
     }
     return s;
@@ -53,8 +63,15 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
     if (e.kind === "steal") {
       const v = get(e.victim); v.stolenFromTimes += 1; v.stolenCards += e.cards;
       get(e.thief).stealsMade += 1;
-    } else if (e.kind === "robberMoved") {
+    } else if (e.kind === "robberMoved" || e.kind === "robberPlaced") {
       get(e.player).robberMoves += 1;
+    } else if (e.kind === "knight") {
+      get(e.player).knightsUsed += 1;
+    } else if (e.kind === "tileBlocked") {
+      // Victim/amount not in log; track as tile event under Robber pseudo-row.
+      const v = get("Robber (tile)");
+      v.blocks += 1;
+      if (e.resource) v.missedByResource[e.resource] = (v.missedByResource[e.resource] ?? 0) + 1;
     } else {
       const v = get(e.victim);
       v.blocks += 1;

@@ -38,7 +38,7 @@ export class FullscreenController {
       const el = candidates[index];
       if (!el) {
         return Promise.reject(new Error(
-          `Fullscreen not granted (${errors.join("; ") || "no element"}). ` +
+          `Fullscreen not granted (${[...new Set(errors)].join("; ") || "no element"}). ` +
           "Edge may require allowing fullscreen for colonist.io in site settings."));
       }
       const request = (el as HTMLElement & {
@@ -54,7 +54,7 @@ export class FullscreenController {
       return Promise.resolve(result)
         .then(() => {
           if (!document.fullscreenElement) {
-            throw new Error("request resolved but fullscreenElement is null");
+            throw new Error("fullscreenElement is null after request");
           }
           this.listener(true);
         })

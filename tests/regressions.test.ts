@@ -282,3 +282,12 @@ describe("robber tracker (UNVERIFIED log phrasings)", () => {
     expect(bob.missedByResource.grain).toBe(1);
   });
 });
+
+describe("robber real log formats (Test A verbatim)", () => {
+  it("parses steal/placement/blocked/knight", () => {
+    expect(parseRobberLogText("Lorn stole Resource Card from Aggri")).toEqual({ kind: "steal", thief: "Lorn", victim: "Aggri", cards: 1 });
+    expect(parseRobberLogText("Lorn moved Robber robber to prob_4 ore tile")).toEqual({ kind: "robberPlaced", player: "Lorn", tile: "4 ore" });
+    expect(parseRobberLogText("prob_4 ore tile is blocked by the Robber. No resources produced")?.kind).toBe("tileBlocked");
+    expect(parseRobberLogText("Marcos used Knight Knight")).toEqual({ kind: "knight", player: "Marcos" });
+  });
+});

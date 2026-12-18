@@ -144,7 +144,10 @@ export class TradeObserver {
   private async clickDeclineVerified(decline: HTMLElement): Promise<boolean> {
     let current: HTMLElement | null = decline;
     for (let depth = 0; depth < 4 && current; depth++) {
-      current.click();
+      dispatchClickSequence(current);
+      for (const child of Array.from(current.children)) {
+        if (child instanceof HTMLElement) dispatchClickSequence(child);
+      }
       await sleep(500);
       if (!findTradePanel(this.root) && !findPromptElement(this.root, "Answer Trade")) return true;
       current = current.parentElement;
@@ -171,4 +174,14 @@ export class TradeObserver {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function dispatchClickSequence(el: HTMLElement): void {
+  const rect = el.getBoundingClientRect();
+  const init: PointerEventInit = { bubbles: true, cancelable: true, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2, pointerId: 1, pointerType: "mouse", isPrimary: true };
+  el.dispatchEvent(new PointerEvent("pointerdown", init));
+  el.dispatchEvent(new MouseEvent("mousedown", init));
+  el.dispatchEvent(new PointerEvent("pointerup", init));
+  el.dispatchEvent(new MouseEvent("mouseup", init));
+  el.click();
 }
