@@ -701,6 +701,7 @@ export class IntegratedChatPanel {
   private minimized: boolean = false;
   private chatMinimizeObserver: MutationObserver | null = null;
   private chatDiscoveryTimer: number | null = null;
+  private chatDiscoveryObserver: MutationObserver | null = null;
   private isMounted: boolean = false;
   private syncTimer: number | null = null;
 
@@ -810,7 +811,19 @@ export class IntegratedChatPanel {
     return false;
   }
 
+  private watchForChatContainer(): void {
+    // Enabling pre-game (homepage) must mount when the game chat appears,
+    // without an off/on toggle. Observe DOM until mounted.
+    if (this.chatDiscoveryObserver || this.isMounted || !this.settings.integratedChatPanel) return;
+    this.chatDiscoveryObserver = new MutationObserver(() => {
+      if (!this.settings.integratedChatPanel || this.isMounted) return;
+      if (this.findChatContainer()) this.mount();
+    });
+    this.chatDiscoveryObserver.observe(document.documentElement, { childList: true, subtree: true });
+  }
+
   private scheduleChatDiscovery(): void {
+    this.watchForChatContainer();
     if (this.chatDiscoveryTimer !== null) return;
     this.chatDiscoveryTimer = window.setTimeout(() => {
       this.chatDiscoveryTimer = null;
@@ -884,6 +897,8 @@ export class IntegratedChatPanel {
       this.chatContainer.appendChild(this.host);
     }
     this.isMounted = true;
+    this.chatDiscoveryObserver?.disconnect();
+    this.chatDiscoveryObserver = null;
     this.minimized = false;
     this.host.style.display = "";
 
@@ -1009,7 +1024,9 @@ export class IntegratedChatPanel {
     } else if (this.chatContainer) {
       const rows = Array.from(this.chatContainer.children)
         .filter((el) => el !== this.host && (el.textContent ?? "").trim().length > 0);
-      if (rows.length > 0) {
+      if (rows.length === 0) {
+        this.chatMessagesContainer.innerHTML = '<p class="empty-cell">No chat messages yet.</p>';
+      } else if (rows.length > 0) {
         this.chatMessagesContainer.innerHTML = rows
           .map((el) => `<div class="hk-chat-row">${escapeText((el.textContent ?? "").trim())}</div>`)
           .join("");
@@ -1052,6 +1069,7 @@ export class IntegratedChatPanel {
     this.settings = settings;
 
     if (settings.integratedChatPanel && !this.isMounted) {
+      this.watchForChatContainer();
       this.mount();
     } else if (!settings.integratedChatPanel && this.isMounted) {
       this.unmount();
@@ -1266,7 +1284,7 @@ export class IntegratedChatPanel {
 
         <div class="hk-chat-view" role="tabpanel">
           <div class="hk-chat-messages">
-            <p class="empty-cell hk-loading-placeholder">Loading chat messages...</p>
+            <p class="empty-cell hk-loading-placeholder">No chat messages yet.</p>
           </div>
         </div>
 
@@ -1378,6 +1396,7 @@ const INTEGRATED_STYLES = `
   }
 
   .hk-chat-view,
+  .hk-dice-view, .hk-turn-timer-view { overflow-y: auto; min-height: 0; }
   .hk-dice-view {
     flex: 1;
     overflow: hidden;

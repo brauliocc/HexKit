@@ -224,3 +224,13 @@ describe("re-test fixes (27c1c32)", () => {
     expect(resourceFromString("Lumber")).toBe("lumber");
   });
 });
+
+import { countResourceAlts } from "../src/features/trades/parser";
+
+describe("live debug trade log row", () => {
+  it("counts repeated resource alts per unit (2 Lumber for 1 Wool)", () => {
+    expect(countResourceAlts(["Lumber", "Lumber"])).toEqual({ lumber: 2 });
+    expect(countResourceAlts(["Wool"])).toEqual({ wool: 1 });
+    expect(countResourceAlts(["card_ore.abc.svg", "Ore"])).toEqual({ ore: 2 });
+  });
+});

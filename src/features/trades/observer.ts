@@ -2,8 +2,12 @@ import { evaluateTrade } from "./policy";
 import { findPromptElement, clickPromptWithAncestors } from "../../shared/prompt";
 import {
   findAcceptButton,
+  findByTooltip,
   findDeclineByGeometry,
+  findLatestTradeLogRow,
   findTradePanel,
+  isAcceptAffordable,
+  parseWantsToGiveRow,
   findAnswerTradeButtons,
   findDeclineButton,
   findTradeElements,
@@ -86,9 +90,20 @@ export class TradeObserver {
         await clickPromptWithAncestors(this.root, "Answer Trade", button);
         await sleep(700);
       }
-      const decline = findDeclineButton(this.root) ?? findDeclineByGeometry(this.root);
-      const detail = parseTradeDetail(this.root);
+      const decline = findByTooltip(this.root, "Reject Trade") ??
+        findDeclineButton(this.root) ?? findDeclineByGeometry(this.root);
+      const logRow = findLatestTradeLogRow(this.root);
+      const detail = (logRow ? parseWantsToGiveRow(logRow) : null) ?? parseTradeDetail(this.root);
       const inventory = parseInventory(document);
+      const acceptEl = findByTooltip(this.root, "Accept Trade") ?? findAcceptButton(this.root);
+      const affordable = isAcceptAffordable(acceptEl);
+      if (decline && detail && !inventory && affordable === false) {
+        // Accept is pale = unaffordable, even if inventory unreadable.
+        this.processed.add(fingerprint);
+        decline.click();
+        this.listener("Requested resources unavailable (accept disabled).", true);
+        return;
+      }
       if (!decline || !detail || !inventory) {
         // Fail closed, but say which stage failed so live debugging is fast.
         const stage = !detail ? "offer details" : !inventory ? "your inventory" : "decline button";

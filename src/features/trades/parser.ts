@@ -418,3 +418,66 @@ export function parseBottomBarInventory(doc: Document): ResourceMap | null {
   }
   return Object.keys(result).length > 0 ? result : null;
 }
+
+/**
+ * Live debug: trade panel cards expose NO resource name/alt/text. Resource
+ * identity lives in the log row: "<Name>wants to give" + resource imgs
+ * (alt Lumber/Brick/Wool/Grain/Ore, repeated per unit) + "for" + requested
+ * imgs. Count repeated alts before/after "for".
+ */
+export function countResourceAlts(alts: string[]): ResourceMap {
+  const result: ResourceMap = {};
+  for (const alt of alts) {
+    const resource = resourceFromString(alt);
+    if (resource) result[resource] = (result[resource] ?? 0) + 1;
+  }
+  return result;
+}
+
+export function parseWantsToGiveRow(row: HTMLElement): { offered: ResourceMap; requested: ResourceMap } | null {
+  const text = row.textContent ?? "";
+  if (!/wants to give/i.test(text)) return null;
+  const forEl = Array.from(row.querySelectorAll<HTMLElement>("div, span"))
+    .filter((el) => /(^|\s)for(\s|$)/i.test((el.textContent ?? "").trim()))
+    .sort((a, b) => (a.textContent ?? "").length - (b.textContent ?? "").length)[0];
+  const images = Array.from(row.querySelectorAll<HTMLImageElement>("img"))
+    .filter((img) => resourceFromString(`${img.alt} ${img.src}`));
+  if (images.length === 0) return null;
+  if (!forEl) {
+    // No separator found: cannot tell direction, fail closed.
+    return null;
+  }
+  const before = images.filter((img) => !(forEl.compareDocumentPosition(img) & Node.DOCUMENT_POSITION_FOLLOWING));
+  const after = images.filter((img) => Boolean(forEl.compareDocumentPosition(img) & Node.DOCUMENT_POSITION_FOLLOWING));
+  const offered = countResourceAlts(before.map((i) => `${i.alt} ${i.src}`));
+  const requested = countResourceAlts(after.map((i) => `${i.alt} ${i.src}`));
+  return Object.keys(requested).length > 0 ? { offered, requested } : null;
+}
+
+export function findLatestTradeLogRow(root: ParentNode): HTMLElement | null {
+  const rows = Array.from(root.querySelectorAll<HTMLElement>("div, li, p"))
+    .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"))
+    .filter((el) => /wants to give/i.test(el.textContent ?? ""))
+    .filter((el) => el.querySelectorAll("img").length > 0)
+    .sort((a, b) => (a.textContent ?? "").length - (b.textContent ?? "").length);
+  // Smallest matching element = the row itself; latest in document order.
+  return rows.length ? rows[rows.length - 1] : null;
+}
+
+/** Decline/accept controls are unnamed; tooltips carry the names. */
+export function findByTooltip(root: ParentNode, label: string): HTMLElement | null {
+  return Array.from(root.querySelectorAll<HTMLElement>("div, span, button, [role='button']"))
+    .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"))
+    .find((el) => (el.getAttribute("title") ?? "").trim().toLowerCase() === label.toLowerCase()) ?? null;
+}
+
+/** Accept button is bright when affordable, pale when not. */
+export function isAcceptAffordable(el: HTMLElement | null): boolean | null {
+  if (!el) return null;
+  const style = window.getComputedStyle(el);
+  const opacity = Number(style.opacity);
+  if (Number.isFinite(opacity) && opacity < 0.75) return false;
+  if (/disabled|pale|inactive/i.test(typeof el.className === "string" ? el.className : "")) return false;
+  if (el.getAttribute("aria-disabled") === "true") return false;
+  return true;
+}
