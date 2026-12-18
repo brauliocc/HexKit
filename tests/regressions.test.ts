@@ -86,3 +86,53 @@ describe("settings subscription", () => {
     }
   });
 });
+
+import { shouldAutoRoll } from "../src/features/auto-roll/parser";
+import { resourceFromString, classifyTradeSectionLabel } from "../src/features/trades/parser";
+import { isSetupPhaseText } from "../src/features/turn-timer/parser";
+import { DiceTracker } from "../src/features/dice/tracker";
+
+describe("live-game fixes (Edge bot game 2026-12-18)", () => {
+  it("auto-roll: visible enabled Roll Dice button is the turn signal", () => {
+    expect(shouldAutoRoll({ buttonFound: true, buttonEnabled: true, activePlayer: null, currentUserName: null })).toBe(true);
+    expect(shouldAutoRoll({ buttonFound: true, buttonEnabled: true, activePlayer: "ship1094", currentUserName: null })).toBe(true);
+    expect(shouldAutoRoll({ buttonFound: true, buttonEnabled: true, activePlayer: "Silvio", currentUserName: "ship1094" })).toBe(false);
+    expect(shouldAutoRoll({ buttonFound: false, buttonEnabled: true, activePlayer: null, currentUserName: null })).toBe(false);
+    expect(shouldAutoRoll({ buttonFound: true, buttonEnabled: false, activePlayer: null, currentUserName: null })).toBe(false);
+  });
+
+  it("trade resource icons and section labels parse from real-DOM strings", () => {
+    expect(resourceFromString("ore")).toBe("ore");
+    expect(resourceFromString("/assets/card_lumber.png")).toBe("lumber");
+    expect(resourceFromString("sheep")).toBe("wool");
+    expect(resourceFromString("wheat")).toBe("grain");
+    expect(resourceFromString("development card")).toBeNull();
+    expect(classifyTradeSectionLabel("You give")).toBe("requested");
+    expect(classifyTradeSectionLabel("They want")).toBe("requested");
+    expect(classifyTradeSectionLabel("You get")).toBe("offered");
+    expect(classifyTradeSectionLabel("Answer Trade")).toBeNull();
+  });
+
+  it("setup placements are not turns until the first roll", () => {
+    expect(isSetupPhaseText("ship1094 placed a settlement. Silvio placed a road.")).toBe(true);
+    expect(isSetupPhaseText("ship1094 placed a settlement. Silvio rolled a 7.")).toBe(false);
+    expect(isSetupPhaseText("Silvio rolled a 9")).toBe(false);
+  });
+
+  it("dice tracker seed restores recorded rolls without duplicates (no shrink)", () => {
+    const fakeRoot = { querySelectorAll: () => [] } as unknown as HTMLElement;
+    const tracker = new DiceTracker(fakeRoot, () => undefined, "game1");
+    const events = [7, 9, 10].map((total, i) => ({
+      id: `game1:event:${i}:alice:${total}`,
+      playerName: "Alice",
+      total,
+      source: "event-history" as const,
+      confidence: "high" as const,
+      observedAt: i,
+    }));
+    tracker.seed(events);
+    tracker.seed(events);
+    expect(tracker.getEvents()).toHaveLength(3);
+    expect(tracker.getEvents().map((e) => e.total)).toEqual([7, 9, 10]);
+  });
+});

@@ -215,3 +215,120 @@ function isResourceMap(value: unknown): value is ResourceMap {
 
   return Object.values(value).every((quantity) => typeof quantity === "number" && Number.isFinite(quantity) && quantity >= 0);
 }
+
+// --- Real-DOM helpers (live game uses an "Answer Trade" button that opens a
+// detail view with Accept/Decline; the old speculative selectors for
+// receivingHalf/givingHalf/rightContainer never matched, so auto-reject
+// never fired live).
+
+const RESOURCE_ALIASES: Record<string, string> = {
+  lumber: "lumber", wood: "lumber", forest: "lumber",
+  brick: "brick",
+  wool: "wool", sheep: "wool",
+  grain: "grain", wheat: "grain",
+  ore: "ore",
+};
+
+export function resourceFromString(value: string): string | null {
+  const lower = value.toLowerCase();
+  for (const [alias, resource] of Object.entries(RESOURCE_ALIASES)) {
+    if (new RegExp(`(^|[^a-z])${alias}([^a-z]|$)`).test(lower)) return resource;
+  }
+  return null;
+}
+
+/** Parse resource icons (img alt/src naming the resource) with count badges. */
+export function parseResourceIcons(container: ParentNode): ResourceMap {
+  const result: ResourceMap = {};
+  const images = Array.from(container.querySelectorAll<HTMLImageElement>("img"));
+  for (const img of images) {
+    const resource = resourceFromString(`${img.alt} ${img.src} ${img.title}`);
+    if (!resource) continue;
+    let quantity = 1;
+    const holder = img.parentElement;
+    const countText = holder?.querySelector<HTMLElement>("[class*='count' i]")?.textContent
+      ?? holder?.textContent ?? "";
+    const match = countText.replace(/[^0-9]/g, " ").trim().split(/\s+/).filter(Boolean);
+    if (match.length > 0) {
+      const parsed = Number(match[match.length - 1]);
+      if (Number.isFinite(parsed) && parsed > 0 && parsed < 30) quantity = parsed;
+    }
+    result[resource] = (result[resource] ?? 0) + quantity;
+  }
+  // data-card-enum stacks (older/speculative structure)
+  const enumCards = parseCardStack(container as HTMLElement);
+  for (const [resource, quantity] of Object.entries(enumCards)) {
+    if (!result[resource]) result[resource] = quantity;
+  }
+  return result;
+}
+
+export function findAnswerTradeButtons(root: ParentNode): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>('button, [role="button"], div, span'))
+    .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"))
+    .filter((el) => /^answer trade$/i.test((el.textContent ?? "").trim()))
+    .filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+}
+
+export function findDeclineButton(root: ParentNode): HTMLElement | null {
+  const clickables = Array.from(root.querySelectorAll<HTMLElement>('button, [role="button"], div, span'))
+    .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"));
+  const byText = clickables.find((el) => /^(decline|reject|no thanks)$/i.test((el.textContent ?? "").trim()));
+  if (byText) return byText;
+  const byLabel = clickables.find((el) => /decline|reject/i.test(el.getAttribute("aria-label") ?? ""));
+  return byLabel ?? null;
+}
+
+export function findAcceptButton(root: ParentNode): HTMLElement | null {
+  return Array.from(root.querySelectorAll<HTMLElement>('button, [role="button"], div, span'))
+    .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"))
+    .find((el) => /^(accept|agree|confirm trade)$/i.test((el.textContent ?? "").trim())) ?? null;
+}
+
+const GIVE_LABEL = /you give|giving|they want|wants|requested|your offer/i;
+const GET_LABEL = /you get|you receive|receiving|they give|offers|their offer/i;
+
+export function classifyTradeSectionLabel(text: string): "requested" | "offered" | null {
+  if (GIVE_LABEL.test(text)) return "requested";
+  if (GET_LABEL.test(text)) return "offered";
+  return null;
+}
+
+/**
+ * Parse an opened trade detail view. Sections are found by give/get labels;
+ * without labels we return null (fail closed) rather than guessing direction.
+ */
+export function parseTradeDetail(root: ParentNode): { requested: ResourceMap; offered: ResourceMap } | null {
+  let requested: ResourceMap = {};
+  let offered: ResourceMap = {};
+  const sections = Array.from(root.querySelectorAll<HTMLElement>("div, section, li"))
+    .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"));
+  for (const section of sections) {
+    const label = classifyTradeSectionLabel(section.textContent ?? "");
+    if (!label) continue;
+    const icons = parseResourceIcons(section);
+    if (Object.keys(icons).length === 0) continue;
+    // Prefer the smallest section that still contains icons: later (smaller)
+    // matches overwrite larger ancestors with the same label.
+    if (label === "requested") requested = icons;
+    else offered = icons;
+  }
+  if (Object.keys(requested).length === 0) return null;
+  return { requested, offered };
+}
+
+export function parseInventory(doc: Document): ResourceMap | null {
+  const fromKnown = parseInventoryFromDOM(doc);
+  if (fromKnown && Object.keys(fromKnown).length > 0) return fromKnown;
+  const candidates = Array.from(doc.querySelectorAll<HTMLElement>(
+    "[class*='playerCards' i], [class*='player-cards' i], [class*='inventory' i], [class*='myCards' i], [class*='handCards' i]",
+  )).filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host, [class*='trade' i]"));
+  for (const candidate of candidates) {
+    const icons = parseResourceIcons(candidate);
+    if (Object.keys(icons).length > 0) return icons;
+  }
+  return fromKnown;
+}

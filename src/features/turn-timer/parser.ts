@@ -123,3 +123,14 @@ function extractPlayerName(element: HTMLElement): string | null {
 
   return null;
 }
+
+/**
+ * Setup phase = feed shows placements but no dice roll yet. Live bug: the
+ * two setup placements were merged into one 210s "turn" and setup counted
+ * toward turn totals. Pure helper for tests.
+ */
+export function isSetupPhaseText(text: string): boolean {
+  const placed = /placed (a |an |their )?(settlement|road|city)|initial placement|setup phase/i.test(text);
+  const rolled = /\brolled\b/i.test(text);
+  return placed && !rolled;
+}

@@ -1,5 +1,13 @@
 import { evaluateTrade } from "./policy";
-import { findTradeElements, parseTradeElement } from "./parser";
+import {
+  findAcceptButton,
+  findAnswerTradeButtons,
+  findDeclineButton,
+  findTradeElements,
+  parseInventory,
+  parseTradeDetail,
+  parseTradeElement,
+} from "./parser";
 
 export type TradeObserverListener = (message: string, rejected: boolean) => void;
 
@@ -7,7 +15,9 @@ export class TradeObserver {
   private readonly processed = new Set<string>();
   private observer: MutationObserver | null = null;
   private pollTimer: number | null = null;
-  private readonly pollInterval = 500; // Poll every 500ms as fallback
+  private readonly pollInterval = 500;
+  private busy = false;
+  private lastUnparsedNotice = 0;
 
   constructor(
     private readonly root: HTMLElement,
@@ -16,16 +26,9 @@ export class TradeObserver {
 
   start(): void {
     this.scan();
-    this.observer = new MutationObserver((mutations) => {
-      this.scan();
-    });
+    this.observer = new MutationObserver(() => this.scan());
     this.observer.observe(this.root, { childList: true, subtree: true, characterData: true });
-
-    // Polling fallback: MutationObserver can miss trades added via React state updates
-    // that don't trigger significant DOM mutations. Poll every 500ms.
-    this.pollTimer = window.setInterval(() => {
-      this.scan();
-    }, this.pollInterval);
+    this.pollTimer = window.setInterval(() => this.scan(), this.pollInterval);
   }
 
   stop(): void {
@@ -39,32 +42,95 @@ export class TradeObserver {
   }
 
   private scan(): void {
-    const elements = findTradeElements(this.root);
-    for (const element of elements) {
+    if (this.busy) return;
+    // Legacy inline trade elements (speculative structure, kept for safety).
+    for (const element of findTradeElements(this.root)) {
       const offer = parseTradeElement(element);
-      if (!offer) {
-        continue;
-      }
-      if (this.processed.has(offer.id)) {
-        continue;
-      }
-
+      if (!offer || this.processed.has(offer.id)) continue;
       const decision = evaluateTrade(offer);
-      if (!decision.shouldReject) {
-        // Inventory can change while an offer sits open; re-evaluate on the
-        // next scan instead of marking it processed forever.
-        continue;
-      }
-
+      if (!decision.shouldReject) continue;
       const rejectButton = offer.rejectButton;
-      if (!rejectButton || !rejectButton.isConnected || rejectButton.disabled) {
-        // Not processed yet: retry when the button becomes available.
-        continue;
-      }
-
+      if (!rejectButton || !rejectButton.isConnected) continue;
       this.processed.add(offer.id);
       rejectButton.click();
       this.listener(decision.reason, true);
+      return;
+    }
+
+    // Real Colonist flow: an "Answer Trade" button opens a detail view.
+    const answerButtons = findAnswerTradeButtons(this.root);
+    for (const button of answerButtons) {
+      const fingerprint = this.offerFingerprint(button);
+      if (this.processed.has(fingerprint)) continue;
+      void this.handleAnswerTrade(button, fingerprint);
+      return;
     }
   }
+
+  private offerFingerprint(button: HTMLElement): string {
+    let node: HTMLElement | null = button;
+    for (let depth = 0; depth < 5 && node?.parentElement; depth++) node = node.parentElement;
+    return `answer:${(node?.textContent ?? button.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 200)}`;
+  }
+
+  private async handleAnswerTrade(button: HTMLElement, fingerprint: string): Promise<void> {
+    this.busy = true;
+    try {
+      button.click();
+      await sleep(700);
+      const decline = findDeclineButton(this.root);
+      const accept = findAcceptButton(this.root);
+      if (!decline || !accept) {
+        this.noticeUnparsed();
+        return;
+      }
+      const detail = parseTradeDetail(this.root);
+      const inventory = parseInventory(document);
+      if (!detail || !inventory) {
+        // Fail closed: close the detail view without accepting/declining.
+        this.noticeUnparsed();
+        this.closeDetail();
+        return;
+      }
+      const decision = evaluateTrade({
+        id: fingerprint,
+        incoming: true,
+        requested: detail.requested,
+        offered: detail.offered,
+        inventory,
+        confidence: "high",
+        rejectButton: decline,
+      });
+      this.processed.add(fingerprint);
+      if (decision.shouldReject) {
+        decline.click();
+        this.listener(decision.reason, true);
+      } else {
+        // Affordable: leave the offer open for the player; just close detail.
+        this.closeDetail();
+      }
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private closeDetail(): void {
+    const close = Array.from(this.root.querySelectorAll<HTMLElement>('button, [role="button"]'))
+      .filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"))
+      .find((el) => /^(close|back|cancel)$/i.test((el.textContent ?? "").trim()) ||
+        /close/i.test(el.getAttribute("aria-label") ?? ""));
+    close?.click();
+  }
+
+  private noticeUnparsed(): void {
+    const now = Date.now();
+    if (now - this.lastUnparsedNotice > 30000) {
+      this.lastUnparsedNotice = now;
+      this.listener("Trade detected but HexKit couldn't parse it — left open for you.", false);
+    }
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
 }

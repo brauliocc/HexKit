@@ -13,30 +13,31 @@ const ROLL_DICE_BUTTON_SELECTORS = [
  * Finds the roll dice button in the DOM
  * Returns the button element if found, null otherwise
  */
-export function findRollDiceButton(root: HTMLElement): HTMLButtonElement | null {
+export function findRollDiceButton(root: HTMLElement): HTMLElement | null {
+  // Primary: text-based search. Live Colonist renders "Roll Dice" as a
+  // clickable element whose class names don't match the old speculative
+  // selectors (auto-roll never fired in a real game). Colonist only shows
+  // this control on your own turn, so its visible+enabled presence is the
+  // turn signal.
+  const clickables = Array.from(
+    root.querySelectorAll<HTMLElement>('button, [role="button"], div, span'),
+  ).filter((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"));
+  const byText = clickables
+    .filter((el) => /^roll dice$/i.test((el.textContent ?? "").trim()))
+    .sort((a, b) => (a.textContent ?? "").length - (b.textContent ?? "").length);
+  for (const el of byText) {
+    const target = clickableAncestor(el);
+    if (isVisible(target)) return target;
+  }
+
   for (const selector of ROLL_DICE_BUTTON_SELECTORS) {
-    const button = Array.from(root.querySelectorAll<HTMLButtonElement>(selector))
+    const button = Array.from(root.querySelectorAll<HTMLElement>(selector))
       .find((el) => !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"));
     if (button && isVisible(button)) {
-      // Additional check: make sure it's actually a roll button, not something else
       const text = button.textContent?.toLowerCase() ?? "";
-      const className = button.className.toLowerCase();
+      const className = typeof button.className === "string" ? button.className.toLowerCase() : "";
       const ariaLabel = (button.getAttribute("aria-label") ?? "").toLowerCase();
-
-      // Look for roll/dice related text
-      if (
-        text.includes("roll") ||
-        text.includes("dice") ||
-        className.includes("roll") ||
-        className.includes("dice") ||
-        ariaLabel.includes("roll") ||
-        ariaLabel.includes("dice")
-      ) {
-        return button;
-      }
-
-      // If it's the only button matching and has roll/dice in class, use it
-      if (className.includes("roll") || className.includes("dice")) {
+      if (text.includes("roll") || className.includes("roll") || ariaLabel.includes("roll")) {
         return button;
       }
     }
@@ -44,14 +45,45 @@ export function findRollDiceButton(root: HTMLElement): HTMLButtonElement | null 
   return null;
 }
 
+function clickableAncestor(el: HTMLElement): HTMLElement {
+  let current: HTMLElement = el;
+  for (let depth = 0; depth < 4 && current.parentElement; depth++) {
+    if (current.tagName === "BUTTON" || current.getAttribute("role") === "button" ||
+        typeof current.onclick === "function" || current.style.cursor === "pointer") {
+      return current;
+    }
+    current = current.parentElement;
+  }
+  return el;
+}
+
+/**
+ * Pure decision for tests: a visible, enabled Roll Dice control means it is
+ * the local player's turn (Colonist doesn't render it otherwise). Only veto
+ * when BOTH the active player and the current user are known and differ.
+ */
+export function shouldAutoRoll(input: {
+  buttonFound: boolean;
+  buttonEnabled: boolean;
+  activePlayer: string | null;
+  currentUserName: string | null;
+}): boolean {
+  if (!input.buttonFound || !input.buttonEnabled) return false;
+  if (input.activePlayer && input.currentUserName &&
+      input.activePlayer.toLowerCase() !== input.currentUserName.toLowerCase()) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Checks if the roll dice button is currently enabled/clickable
  */
-export function isRollButtonEnabled(button: HTMLButtonElement): boolean {
-  if (button.disabled) {
+export function isRollButtonEnabled(button: HTMLElement): boolean {
+  if ((button as HTMLButtonElement).disabled) {
     return false;
   }
-  const className = button.className.toLowerCase();
+  const className = typeof button.className === "string" ? button.className.toLowerCase() : "";
   if (className.includes("disabled") || className.includes("used") || className.includes("rolled")) {
     return false;
   }
@@ -107,6 +139,15 @@ export function getCurrentUserName(root: HTMLElement): string | null {
                    sessionStorage.getItem("colonist_username");
     if (stored) {
       return stored;
+    }
+    const userState = localStorage.getItem("userState");
+    if (userState) {
+      const parsed = JSON.parse(userState) as Record<string, unknown>;
+      const name = parsed.username ?? parsed.userName ?? parsed.name ??
+        (parsed.user as Record<string, unknown> | undefined)?.username;
+      if (typeof name === "string" && name.length > 0 && name.length < 30) {
+        return name;
+      }
     }
   } catch {
     // Ignore storage access errors

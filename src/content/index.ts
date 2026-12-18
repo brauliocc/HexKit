@@ -34,6 +34,7 @@ async function start(): Promise<void> {
         settings = await saveSettings(patch);
         overlay.update(settings);
         integratedPanel?.update(settings);
+        maybeMountIntegratedPanel();
       },
       () => {
         tracker?.reset();
@@ -41,7 +42,7 @@ async function start(): Promise<void> {
         latestStats = null;
         finalized = false;
         overlay.setPlayerLuck([], false);
-        overlay.setStatus("Current-game dice data was reset.");
+        overlay.setStatus("HexKit dice data was reset. (Colonist/other extensions\u2019 dice widgets are separate and unchanged.)");
         integratedPanel?.setPlayerLuck([], false);
         integratedPanel?.setStatus("Current-game dice data was reset.");
       },
@@ -64,6 +65,11 @@ async function start(): Promise<void> {
           overlay.setStatus(message);
           integratedPanel?.setStatus(message);
         });
+      },
+      (mounted) => {
+        overlay.setStatus(mounted
+          ? "Integrated chat panel mounted in Colonist chat."
+          : "Integrated chat panel: waiting for Colonist chat to appear…");
       });
       integratedPanel.mount();
       // A panel created mid-game starts empty; push the current stats so the
@@ -72,6 +78,12 @@ async function start(): Promise<void> {
         integratedPanel.setDiceStats(latestStats);
         integratedPanel.setPlayerLuck(latestStats.players, finalized);
       }
+    } else if (settings.integratedChatPanel && integratedPanel) {
+      // First enable must mount immediately. Previously creation happened
+      // only via the storage subscription and a deferred/failed mount was
+      // never retried until an enable/disable cycle recreated the panel.
+      integratedPanel.update(settings);
+      integratedPanel.mount();
     } else if (!settings.integratedChatPanel && integratedPanel) {
       integratedPanel.unmount();
       integratedPanel = null;
@@ -82,6 +94,7 @@ async function start(): Promise<void> {
     settings = await saveSettings(patch);
     overlay.update(settings);
     integratedPanel?.update(settings);
+    maybeMountIntegratedPanel();
   },
   () => {
     tracker?.reset();
@@ -89,7 +102,7 @@ async function start(): Promise<void> {
     latestStats = null;
     finalized = false;
     overlay.setPlayerLuck([], false);
-    overlay.setStatus("Current-game dice data was reset.");
+    overlay.setStatus("HexKit dice data was reset. (Colonist/other extensions\u2019 dice widgets are separate and unchanged.)");
     integratedPanel?.setPlayerLuck([], false);
     integratedPanel?.setStatus("Current-game dice data was reset.");
   },
@@ -123,9 +136,14 @@ async function start(): Promise<void> {
   document.addEventListener("fullscreenchange", handleFullscreenChange);
 
   let trackedRoot: HTMLElement | null = null;
+  let trackedGameUrl = "";
+  let savedRollEvents: readonly import("../features/dice/types").RollEvent[] = [];
   let discoveryTimer: number | undefined;
 
   const stopTracker = (): void => {
+    if (tracker && trackedGameUrl === window.location.href) {
+      savedRollEvents = tracker.getEvents();
+    }
     tracker?.stop();
     tracker = null;
     trackedRoot = null;
@@ -156,9 +174,8 @@ async function start(): Promise<void> {
     }
 
     tradeObserver = new TradeObserver(document.body, (message, rejected) => {
-      if (rejected) {
-        overlay.setStatus(`Trade auto-rejected. ${message}`);
-      }
+      overlay.setStatus(rejected ? `Trade auto-rejected. ${message}` : message);
+      integratedPanel?.setStatus(rejected ? `Trade auto-rejected. ${message}` : message);
     });
     tradeObserver.start();
   };
@@ -179,13 +196,28 @@ async function start(): Promise<void> {
       return;
     }
 
-    // New feed root = new game: drop the previous game's stats/finalized flag.
+    if (tracker && trackedGameUrl === window.location.href) {
+      // Same game, feed DOM was rebuilt (e.g. chat expanded): keep every
+      // recorded roll. Creating a fresh tracker here rescanned only the
+      // visible virtualized rows and lost data live (8 rolls -> 2).
+      trackedRoot = historyRoot;
+      tracker.retarget(historyRoot);
+      overlay.setStatus("Tracking dice rolls in this game.");
+      integratedPanel?.setStatus("Tracking dice rolls in this game.");
+      return;
+    }
+
+    // New game (URL changed): drop the previous game's stats/finalized flag.
     stopTracker();
     latestStats = null;
     finalized = false;
     overlay.setPlayerLuck([], false);
     integratedPanel?.setPlayerLuck([], false);
     trackedRoot = historyRoot;
+    if (trackedGameUrl !== window.location.href) {
+      savedRollEvents = [];
+    }
+    trackedGameUrl = window.location.href;
     overlay.setStatus("Tracking dice rolls in this game.");
     integratedPanel?.setStatus("Tracking dice rolls in this game.");
     tracker = new DiceTracker(historyRoot, (stats, event) => {
@@ -200,6 +232,9 @@ async function start(): Promise<void> {
         integratedPanel?.setPlayerLuck(stats.players, false);
       }
     });
+    if (savedRollEvents.length > 0 && trackedGameUrl === window.location.href) {
+      tracker.seed(savedRollEvents);
+    }
     tracker.start();
   };
 

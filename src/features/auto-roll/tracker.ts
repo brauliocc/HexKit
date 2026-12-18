@@ -1,5 +1,6 @@
 import type { AutoRollListener, AutoRollEvent, AutoRollStats } from "./types";
-import { findRollDiceButton, isRollButtonEnabled, isCurrentUserTurn, getCurrentUserName } from "./parser";
+import { findRollDiceButton, isRollButtonEnabled, shouldAutoRoll, getCurrentUserName } from "./parser";
+import { findActivePlayer } from "../turn-timer/parser";
 
 /**
  * AutoRollTracker - automatically rolls dice when it's the user's turn
@@ -16,7 +17,7 @@ export class AutoRollTracker {
   private totalAutoRolls = 0;
   private lastError: string | null = null;
   private readonly ROLL_COOLDOWN_MS = 2000; // Prevent rapid re-rolling
-  private readonly POLLING_INTERVAL_MS = 1000; // Check every second
+  private readonly POLLING_INTERVAL_MS = 500; // Check every second
 
   constructor(root: HTMLElement, listener: AutoRollListener) {
     this.root = root;
@@ -31,6 +32,8 @@ export class AutoRollTracker {
     this.isRunning = true;
     this.setupObserver();
     this.startPolling();
+    // Enabling mid-turn must roll promptly, not wait for a mutation.
+    this.checkAndRoll();
   }
 
   stop(): void {
@@ -96,44 +99,34 @@ export class AutoRollTracker {
   private async checkAndRoll(): Promise<void> {
     if (!this.currentUserName) {
       this.currentUserName = getCurrentUserName(this.root);
-      if (!this.currentUserName) {
-        return;
-      }
     }
 
-    // Check if it's the current user's turn
-    if (!isCurrentUserTurn(this.root, this.currentUserName)) {
-      return;
-    }
-
-    // Find the roll dice button
     const rollButton = findRollDiceButton(this.root);
-    if (!rollButton) {
+    const decision = shouldAutoRoll({
+      buttonFound: rollButton !== null,
+      buttonEnabled: rollButton !== null && isRollButtonEnabled(rollButton),
+      activePlayer: findActivePlayer(this.root),
+      currentUserName: this.currentUserName,
+    });
+    if (!decision || !rollButton) {
       return;
     }
 
-    // Check if button is enabled (not already rolled)
-    if (!isRollButtonEnabled(rollButton)) {
-      return;
-    }
-
-    // Check cooldown to prevent rapid re-rolling
     const now = Date.now();
     if (now - this.lastRollTime < this.ROLL_COOLDOWN_MS) {
       return;
     }
 
-    // Attempt to click the button
     try {
       rollButton.click();
       this.lastRollTime = now;
       this.totalAutoRolls++;
-      this.emitEvent({ type: "rolled", timestamp: now, playerName: this.currentUserName });
+      this.emitEvent({ type: "rolled", timestamp: now, playerName: this.currentUserName ?? "you" });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to click roll button";
       this.lastError = message;
       console.error("[HexKit:AutoRoll] Error clicking roll button:", error);
-      this.emitEvent({ type: "error", timestamp: now, playerName: this.currentUserName, message });
+      this.emitEvent({ type: "error", timestamp: now, playerName: this.currentUserName ?? "you", message });
     }
   }
 

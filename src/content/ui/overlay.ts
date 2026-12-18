@@ -160,8 +160,10 @@ export class HexKitOverlay {
   private applySavedPosition(): void {
     const { panelX, panelY } = this.settings;
     if (panelX >= 0 && panelY >= 0) {
-      this.panel.style.left = `${panelX}px`;
-      this.panel.style.top = `${panelY}px`;
+      const maxX = Math.max(0, window.innerWidth - 320);
+      const maxY = Math.max(0, window.innerHeight - 120);
+      this.panel.style.left = `${Math.min(panelX, maxX)}px`;
+      this.panel.style.top = `${Math.min(panelY, maxY)}px`;
       this.panel.style.right = "auto";
       this.panel.style.bottom = "auto";
       this.panel.style.position = "fixed";
@@ -360,6 +362,14 @@ export class HexKitOverlay {
 
   setStatus(message: string): void {
     this.status.textContent = message;
+    const state = this.shadow.querySelector<HTMLElement>(".summary-state");
+    if (state) {
+      state.textContent = /tracking dice/i.test(message) ? "In game — tracking"
+        : /waiting for a game/i.test(message) ? "Waiting for a game"
+        : /finalized|game ended/i.test(message) ? "Game finalized"
+        : /reset/i.test(message) ? "Data reset"
+        : state.textContent;
+    }
   }
 
   setDiceStats(stats: DiceStats): void {
@@ -415,7 +425,7 @@ export class HexKitOverlay {
             <strong>${player.total} / ${player.expectedTotal}</strong>
             <small class="luck-detail">avg ${player.average.toFixed(1)} · Δ ${formatSigned(player.deviation)} · z ${formatScore(player.zScore)}</small>
           </td>
-          <td><span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "N/A" : statusLabel(player.status)}</span></td>
+          <td><span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "too few rolls" : statusLabel(player.status)}</span></td>
         </tr>
       `).join("");
 
@@ -430,7 +440,7 @@ export class HexKitOverlay {
           <strong>${escapeText(player.playerName)}</strong>
           <span>${player.rolls} rolls</span>
           <span class="luck-detail">avg ${player.average.toFixed(1)} · Δ ${formatSigned(player.deviation)} · z ${formatScore(player.zScore)}</span>
-          <span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "N/A" : statusLabel(player.status)}</span>
+          <span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "too few rolls" : statusLabel(player.status)}</span>
         </div>
       `).join("");
   }
@@ -560,8 +570,8 @@ export class HexKitOverlay {
           </header>
           <div class="summary-card">
             <span class="summary-label">Current game</span>
-            <strong>Getting ready</strong>
-            <p class="status">The in-page toolkit is ready. Dice event discovery comes next.</p>
+            <strong class="summary-state">Waiting for a game</strong>
+            <p class="status">HexKit is ready. Dice tracking starts when a game feed appears.</p>
           </div>
           <div class="dice-card">
             <div class="dice-card-heading">
@@ -688,6 +698,7 @@ export class IntegratedChatPanel {
     private readonly onReset: OverlayActionHandler = () => undefined,
     private readonly onFinalize: OverlayActionHandler = () => undefined,
     private readonly onFullscreen: OverlayActionHandler = () => undefined,
+    private readonly onMountState: (mounted: boolean) => void = () => undefined,
   ) {
     this.host = document.createElement("div");
     this.host.id = "hexkit-integrated-host";
@@ -724,34 +735,63 @@ export class IntegratedChatPanel {
   }
 
   private findChatContainer(): boolean {
-    // Find the chat container (outer wrapper with class containing "chatContainer")
     for (const selector of COLONIST_CHAT_SELECTORS.container) {
       this.chatContainer = document.querySelector<HTMLElement>(selector);
-      if (this.chatContainer) break;
+      if (this.chatContainer && !this.chatContainer.closest("#hexkit-overlay-host, #hexkit-integrated-host")) break;
+      this.chatContainer = null;
+    }
+
+    if (!this.chatContainer) {
+      // Real-DOM fallbacks (live: class selectors matched nothing visible):
+      // 1) chat input by placeholder, walk up to a container with a feed/header
+      const input = Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea"))
+        .find((el) => /message|chat/i.test(el.placeholder ?? "") &&
+          !el.closest("#hexkit-overlay-host, #hexkit-integrated-host"));
+      if (input) {
+        this.chatBottomContainer = input.parentElement;
+        let node: HTMLElement | null = input.parentElement;
+        for (let depth = 0; depth < 6 && node?.parentElement; depth++) {
+          node = node.parentElement;
+          if (node.querySelector("[data-index]") || /chat/i.test(node.className?.toString() ?? "")) {
+            this.chatContainer = node;
+            break;
+          }
+        }
+        this.chatContainer ??= input.parentElement?.parentElement ?? null;
+      }
+    }
+
+    if (!this.chatContainer) {
+      // 2) virtualized feed rows: container is an ancestor of [data-index]
+      const row = document.querySelector<HTMLElement>("[data-index]");
+      let node: HTMLElement | null = row?.parentElement ?? null;
+      for (let depth = 0; depth < 5 && node?.parentElement; depth++) {
+        if (/chat|virtual|feed|log/i.test(node.className?.toString() ?? "")) break;
+        node = node.parentElement;
+      }
+      this.chatContainer = node;
     }
 
     if (this.chatContainer) {
-      // Find the virtual container (parent of virtualScroller)
       for (const selector of COLONIST_CHAT_SELECTORS.virtualContainer) {
         this.virtualContainer = this.chatContainer.querySelector<HTMLElement>(selector);
         if (this.virtualContainer) break;
       }
-
-      // Find the virtual scroller - try within virtualContainer first, then within chatContainer
       for (const selector of COLONIST_CHAT_SELECTORS.virtualScroller) {
         this.virtualScroller = this.virtualContainer?.querySelector<HTMLElement>(selector) ?? this.chatContainer.querySelector<HTMLElement>(selector);
         if (this.virtualScroller) break;
       }
-
-      // Find the chat bottom container (input form + minimize button)
-      for (const selector of COLONIST_CHAT_SELECTORS.chatBottomContainer) {
-        this.chatBottomContainer = this.chatContainer.querySelector<HTMLElement>(selector);
-        if (this.chatBottomContainer) break;
+      if (!this.virtualContainer) {
+        // Feed element = parent of virtualized rows, if any.
+        const row = this.chatContainer.querySelector<HTMLElement>("[data-index]");
+        this.virtualContainer = row?.parentElement ?? null;
+        this.virtualScroller ??= this.virtualContainer;
       }
-
-      // Watch for chat minimize/maximize
+      for (const selector of COLONIST_CHAT_SELECTORS.chatBottomContainer) {
+        const found = this.chatContainer.querySelector<HTMLElement>(selector);
+        if (found) { this.chatBottomContainer = found; break; }
+      }
       this.watchChatMinimize();
-
       return true;
     }
 
@@ -763,7 +803,7 @@ export class IntegratedChatPanel {
     this.chatDiscoveryTimer = window.setTimeout(() => {
       this.chatDiscoveryTimer = null;
       if (!this.settings.integratedChatPanel || this.isMounted) return;
-      if (this.findChatContainer() && this.virtualContainer) {
+      if (this.findChatContainer()) {
         this.mount();
       } else {
         this.scheduleChatDiscovery();
@@ -779,7 +819,9 @@ export class IntegratedChatPanel {
 
     this.chatMinimizeObserver = new MutationObserver(() => {
       if (!this.chatContainer) return;
-      const isMinimized = !this.chatContainer.classList.contains(COLONIST_CHAT_SELECTORS.maximizedClass);
+      const cls = this.chatContainer.className?.toString() ?? "";
+      const isMinimized = /minimized|collapsed/i.test(cls) &&
+        !this.chatContainer.classList.contains(COLONIST_CHAT_SELECTORS.maximizedClass);
 
       if (isMinimized && !this.minimized) {
         // Chat was minimized - hide our panel but keep it mounted
@@ -810,15 +852,16 @@ export class IntegratedChatPanel {
     if (this.host.isConnected) return;
     this.ensureChatContainerFound();
 
-    if (!this.chatContainer || !this.virtualContainer) {
-      // No game chat on this page yet (e.g. homepage/lobby). Stay unmounted
-      // and keep looking; mounting to <body> dumped a full-height panel over
-      // the page and fed the mutation-observer feedback loop.
+    if (!this.chatContainer) {
+      // No game chat on this page yet (e.g. homepage/lobby). Stay unmounted,
+      // keep looking, and tell the floating panel so enabling this is never
+      // a silent no-op (live bug).
+      this.onMountState(false);
       this.scheduleChatDiscovery();
       return;
     }
 
-    this.originalVirtualContainerDisplay = this.virtualContainer.style.display || "";
+    this.originalVirtualContainerDisplay = this.virtualContainer?.style.display || "";
 
     // Mount before the chat input so Colonist's own input stays visible and
     // usable below the panel. The old code hid the bottom container, which
@@ -829,11 +872,14 @@ export class IntegratedChatPanel {
       this.chatContainer.appendChild(this.host);
     }
     this.isMounted = true;
+    this.minimized = false;
+    this.host.style.display = "";
 
     // Sync existing messages, then hide Colonist's virtualized list (our
     // chat view mirrors it).
     this.syncChatMessages();
-    this.virtualContainer.style.display = "none";
+    if (this.virtualContainer) this.virtualContainer.style.display = "none";
+    this.onMountState(true);
     this.startChatSync();
     this.scheduleSync();
     this.refreshTheme();
@@ -988,8 +1034,8 @@ export class IntegratedChatPanel {
       this.mount();
     } else if (!settings.integratedChatPanel && this.isMounted) {
       this.unmount();
-    } else if (settings.integratedChatPanel && this.minimized) {
-      this.host.style.display = "none";
+    } else if (settings.integratedChatPanel && this.isMounted) {
+      this.host.style.display = "";
     }
 
     // The turn-timer tab follows the setting, not whether stats have arrived.
@@ -1019,19 +1065,22 @@ export class IntegratedChatPanel {
     this.diceViewButton.title = "Cycle dice view: table, bars, numbers, or bell curve";
     this.diceExplanation.textContent = explanationText(showObservedCounts, showExpectedCounts, showDeviation);
 
+    // Render into the inner container only: writing to .hk-dice-view wiped
+    // the header, view button, luck sections and actions (mock-verified).
+    const inner = this.diceView.querySelector<HTMLElement>(".hk-dice-view-inner") ?? this.diceView;
     if (!showObservedCounts && !showExpectedCounts && !showDeviation) {
-      this.diceView.innerHTML = '<p class="empty-cell">Dice detail fields are hidden in settings.</p>';
+      inner.innerHTML = '<p class="empty-cell">Dice detail fields are hidden in settings.</p>';
       return;
     }
 
     if (this.diceViewMode === "bars") {
-      this.diceView.innerHTML = renderBarView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+      inner.innerHTML = renderBarView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
     } else if (this.diceViewMode === "numbers") {
-      this.diceView.innerHTML = renderNumberView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+      inner.innerHTML = renderNumberView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
     } else if (this.diceViewMode === "bell") {
-      this.diceView.innerHTML = renderBellCurveView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+      inner.innerHTML = renderBellCurveView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
     } else {
-      this.diceView.innerHTML = renderTableView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+      inner.innerHTML = renderTableView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
     }
   }
 
@@ -1096,7 +1145,7 @@ export class IntegratedChatPanel {
           <strong>${escapeText(player.playerName)}</strong>
           <span>${player.rolls} rolls</span>
           <span class="luck-detail">avg ${player.average.toFixed(1)} · Δ ${formatSigned(player.deviation)} · z ${formatScore(player.zScore)}</span>
-          <span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "N/A" : statusLabel(player.status)}</span>
+          <span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "too few rolls" : statusLabel(player.status)}</span>
         </div>
       `).join("");
 
@@ -1110,7 +1159,7 @@ export class IntegratedChatPanel {
           <strong>${escapeText(player.playerName)}</strong>
           <span>${player.rolls} rolls</span>
           <span class="luck-detail">avg ${player.average.toFixed(1)} · Δ ${formatSigned(player.deviation)} · z ${formatScore(player.zScore)}</span>
-          <span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "N/A" : statusLabel(player.status)}</span>
+          <span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "too few rolls" : statusLabel(player.status)}</span>
         </div>
       `).join("");
   }
@@ -2139,7 +2188,7 @@ function renderBellCurveView(
         ${showObserved ? `<span class="bell-fill-observed ${statusClass}" style="width: ${observedPct.toFixed(1)}%; background: ${observedColor};"></span>` : ""}
       </div>
       <span class="bell-value">${showObserved ? stat.observed : ""}${showObserved && showExpected ? " / " : ""}${showExpected ? formatExpected(stat.expected) : ""}</span>
-      ${showObserved && showExpected ? `<span class="bell-ratio">${ratio}×</span>` : ""}
+      ${showObserved && showExpected && showDeviation ? `<span class="bell-ratio">${ratio}×</span>` : ""}
     </div>`;
   }).join("");
 
@@ -2309,7 +2358,7 @@ const STYLES = `
     border-radius: 18px;
     box-shadow: var(--hexkit-shadow);
     margin-top: 10px;
-    max-height: calc(100vh - 96px);
+    max-height: calc(100dvh - 88px);
     overflow-x: hidden;
     overflow-y: auto;
     width: min(340px, calc(100vw - 32px));
@@ -2356,7 +2405,7 @@ const STYLES = `
     border-radius: 18px;
     box-shadow: var(--hexkit-shadow);
     margin-top: 10px;
-    max-height: calc(100vh - 96px);
+    max-height: calc(100dvh - 88px);
     overflow-x: hidden;
     overflow-y: auto;
     position: relative;
@@ -2387,7 +2436,9 @@ const STYLES = `
   .view-button { background: var(--hexkit-accent-soft); border: 1px solid transparent; border-radius: 7px; color: var(--hexkit-text); font-size: 10px; font-weight: 700; padding: 5px 7px; }
   .view-button:hover, .view-button:focus-visible { border-color: var(--hexkit-accent); outline: none; }
   .dice-explanation { color: var(--hexkit-muted); font-size: 10px; line-height: 1.4; margin: 0; padding: 0 12px 9px; }
-  .table-wrap { max-height: 230px; overflow: auto; }
+  .table-wrap { overflow-x: auto; overflow-y: visible; }
+  .turn-timer-card table { font-size: 11px; table-layout: fixed; width: 100%; }
+  .turn-timer-card th, .turn-timer-card td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 3px; }
   table { border-collapse: collapse; font-size: 11px; width: 100%; }
   th, td { border-top: 1px solid var(--hexkit-border); padding: 6px 10px; text-align: right; }
   th:first-child, td:first-child { text-align: left; }
@@ -2475,7 +2526,7 @@ const STYLES = `
   .bell-value { font-size: 10px; color: var(--hexkit-muted); min-width: 60px; text-align: right; font-variant-numeric: tabular-nums; padding-left: 8px; }
   .bell-ratio { font-size: 9px; color: var(--hexkit-accent); margin-left: 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
-  .settings-panel { border-top: 1px solid var(--hexkit-border); padding-bottom: 14px; max-height: 400px; overflow: auto; }
+  .settings-panel { border-top: 1px solid var(--hexkit-border); padding-bottom: 14px; max-height: min(420px, 62dvh); overflow: auto; }
   .setting-list { padding: 0 14px; }
   .setting-row { align-items: flex-start; display: flex; gap: 10px; padding: 9px 0; }
   .setting-row input { accent-color: var(--hexkit-accent); flex: 0 0 auto; margin: 3px 0 0; }

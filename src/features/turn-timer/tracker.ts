@@ -1,4 +1,4 @@
-import { findActivePlayer } from "./parser";
+import { findActivePlayer, isSetupPhaseText } from "./parser";
 import { calculateTurnTimerStats } from "./statistics";
 import type { TurnTimerEvent, TurnTimerStats } from "./types";
 
@@ -83,6 +83,24 @@ export class TurnTimerTracker {
   }
 
   private scan(tick = false): void {
+    if (isSetupPhaseText(this.root.textContent ?? "")) {
+      // Setup placements are not turns: track who is placing for display,
+      // but record no turn events until the first roll appears.
+      const placing = findActivePlayer(this.root);
+      if (placing && placing !== this.previousActivePlayer) {
+        this.previousActivePlayer = placing;
+        this.currentTurnStartTime = Date.now();
+        this.emit();
+      } else if (tick && this.previousActivePlayer) {
+        this.emit();
+      }
+      return;
+    }
+    // First non-setup scan: start clean so setup time never leaks in.
+    if (this.currentTurnNumber === 0 && this.events.length === 0) {
+      this.previousActivePlayer = null;
+      this.currentTurnStartTime = null;
+    }
     const activePlayer = findActivePlayer(this.root);
     if (activePlayer && activePlayer !== this.previousActivePlayer) {
       const now = Date.now();

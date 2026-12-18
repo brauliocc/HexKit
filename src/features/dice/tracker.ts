@@ -8,12 +8,32 @@ export class DiceTracker {
   private readonly events: RollEvent[] = [];
   private readonly seen = new Set<string>();
   private observer: MutationObserver | null = null;
+  private root: HTMLElement;
 
   constructor(
-    private readonly root: HTMLElement,
+    root: HTMLElement,
     private readonly listener: DiceTrackerListener,
     private readonly gameId = window.location.href,
-  ) {}
+  ) {
+    this.root = root;
+  }
+
+  /**
+   * Point the tracker at a replacement feed root (e.g. Colonist rebuilds the
+   * chat DOM when the chat is expanded) WITHOUT dropping recorded rolls.
+   * Live bug: root replacement created a fresh tracker that rescanned only
+   * the visible virtualized rows, shrinking 8 recorded rolls to 2.
+   */
+  retarget(root: HTMLElement): void {
+    if (root === this.root) return;
+    this.observer?.disconnect();
+    this.root = root;
+    this.scan();
+    this.observer = new MutationObserver(() => this.scan());
+    this.observer.observe(this.root, { childList: true, subtree: true, characterData: true });
+    // Re-emit so the UI reflects the full recorded set, never a shrunken one.
+    this.emit();
+  }
 
   start(): void {
     this.scan();
@@ -32,6 +52,17 @@ export class DiceTracker {
     // re-counted on the next mutation. Clearing it made "Reset game data"
     // undo itself as soon as any new chat message arrived.
     this.emit();
+  }
+
+  /** Restore previously recorded rolls (e.g. tracking toggled off/on). */
+  seed(events: readonly RollEvent[]): void {
+    for (const event of events) {
+      const fingerprint = event.id.includes(":") ? event.id.slice(event.id.indexOf(":") + 1) : event.id;
+      if (!this.seen.has(fingerprint)) {
+        this.seen.add(fingerprint);
+        this.events.push(event);
+      }
+    }
   }
 
   getEvents(): readonly RollEvent[] {
