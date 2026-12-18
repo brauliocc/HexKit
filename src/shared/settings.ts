@@ -7,6 +7,7 @@ export type Settings = {
   fullscreenEnabled: boolean;
   overrideFullscreenButton: boolean;
   autoRejectTrades: boolean;
+  autoRollDice: boolean;
   compactMode: boolean;
   showObservedCounts: boolean;
   showExpectedCounts: boolean;
@@ -25,6 +26,7 @@ export const DEFAULT_SETTINGS: Settings = {
   fullscreenEnabled: true,
   overrideFullscreenButton: false,
   autoRejectTrades: false,
+  autoRollDice: false,
   compactMode: false,
   showObservedCounts: true,
   showExpectedCounts: true,
@@ -43,6 +45,7 @@ const BOOLEAN_KEYS: Array<keyof Settings> = [
   "fullscreenEnabled",
   "overrideFullscreenButton",
   "autoRejectTrades",
+  "autoRollDice",
   "compactMode",
   "showObservedCounts",
   "showExpectedCounts",

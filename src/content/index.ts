@@ -2,8 +2,10 @@ import { FullscreenController } from "../features/fullscreen/controller";
 import { DiceTracker } from "../features/dice/tracker";
 import { TradeObserver } from "../features/trades/observer";
 import { TurnTimerTracker } from "../features/turn-timer";
+import { AutoRollTracker } from "../features/auto-roll";
 import type { DiceStats } from "../features/dice/types";
 import type { TurnTimerStats } from "../features/turn-timer/types";
+import type { AutoRollStats } from "../features/auto-roll/types";
 import { loadSettings, sanitizeSettings, saveSettings, subscribeToSettings, type Settings } from "../shared/settings";
 import { findDiceHistoryRoot, findGameEndSignal, hasVisibleGameEndText } from "./dom-discovery";
 import { HexKitOverlay, IntegratedChatPanel } from "./ui/overlay";
@@ -21,6 +23,7 @@ async function start(): Promise<void> {
   let settings: Settings = initialSettings;
   let tracker: DiceTracker | null = null;
   let turnTimerTracker: TurnTimerTracker | null = null;
+  let autoRollTracker: AutoRollTracker | null = null;
   let tradeObserver: TradeObserver | null = null;
   let latestStats: DiceStats | null = null;
   let finalized = false;
@@ -130,6 +133,11 @@ async function start(): Promise<void> {
     turnTimerTracker = null;
   };
 
+  const stopAutoRollTracker = (): void => {
+    autoRollTracker?.stop();
+    autoRollTracker = null;
+  };
+
   const stopTradeObserver = (): void => {
     tradeObserver?.stop();
     tradeObserver = null;
@@ -208,6 +216,26 @@ async function start(): Promise<void> {
     turnTimerTracker.start();
   };
 
+  const attachAutoRoll = (): void => {
+    if (!settings.autoRollDice) {
+      stopAutoRollTracker();
+      return;
+    }
+    if (autoRollTracker) {
+      return;
+    }
+
+    // Use document.body as the root to observe for turn changes
+    autoRollTracker = new AutoRollTracker(document.body, (event) => {
+      if (event.type === "rolled") {
+        overlay.setStatus(`Auto-rolled dice for ${event.playerName}`);
+      } else if (event.type === "error") {
+        overlay.setStatus(`Auto-roll error: ${event.message}`);
+      }
+    });
+    autoRollTracker.start();
+  };
+
   const maybeFinalizeGame = (): void => {
     if (!settings.playerLuckEnabled || finalized) {
       return;
@@ -233,6 +261,7 @@ async function start(): Promise<void> {
       discoveryTimer = undefined;
       attachTracker();
       attachTurnTimer();
+      attachAutoRoll();
       attachTradeObserver();
       maybeFinalizeGame();
     }, 150);
@@ -240,6 +269,7 @@ async function start(): Promise<void> {
 
   attachTracker();
   attachTurnTimer();
+  attachAutoRoll();
   attachTradeObserver();
   maybeFinalizeGame();
 
@@ -266,6 +296,7 @@ async function start(): Promise<void> {
     unsubscribe();
     stopTracker();
     stopTurnTimerTracker();
+    stopAutoRollTracker();
     stopTradeObserver();
     integratedPanel?.unmount();
     document.removeEventListener("fullscreenchange", handleFullscreenChange);

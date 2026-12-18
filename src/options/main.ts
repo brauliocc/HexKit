@@ -11,6 +11,7 @@ const fields: Array<{ key: keyof Settings; label: string; description: string }>
   { key: "fullscreenEnabled", label: "Fullscreen control", description: "Expose a browser fullscreen button in the page UI." },
   { key: "overrideFullscreenButton", label: "Override fullscreen button", description: "Replace Colonist's fullscreen button with browser native fullscreen (bypasses member popup)." },
   { key: "autoRejectTrades", label: "Auto-reject trades", description: "Reject incoming trades when requested resources are unavailable. Disabled by default." },
+  { key: "autoRollDice", label: "Auto-roll dice", description: "Automatically roll the dice when it is your turn. Disabled by default." },
   { key: "compactMode", label: "Compact panel", description: "Use a smaller panel footprint during games." },
   { key: "showObservedCounts", label: "Show observed counts", description: "Show how many times each sum has appeared across tracked rolls." },
   { key: "showExpectedCounts", label: "Show expected counts", description: "Show expected appearances and theoretical chance for each sum." },
