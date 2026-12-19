@@ -291,3 +291,24 @@ describe("robber real log formats (Test A verbatim)", () => {
     expect(parseRobberLogText("Marcos used Knight Knight")).toEqual({ kind: "knight", player: "Marcos" });
   });
 });
+
+describe("robber per-player inference", () => {
+  it("blocked/missed retroactive, city amount 2", () => {
+    const stats = calculateRobberStats([
+      { kind: "robberPlaced", player: "Lorn", tile: "4 ore" },
+      { kind: "tileBlocked", tile: "4 ore", resource: "ore" },
+      { kind: "tileBlocked", tile: "4 ore", resource: "ore" },
+      // Adjacency learned later: Aggri city (2 ore) on 4, Marcos settlement
+      { kind: "production", player: "Aggri", rollSum: 4, resources: { ore: 2 } },
+      { kind: "production", player: "Marcos", rollSum: 4, resources: { ore: 1 } },
+      { kind: "steal", thief: "Lorn", victim: "Aggri", cards: 1 },
+    ]);
+    const aggri = stats.find((p) => p.playerName === "Aggri")!;
+    const marcos = stats.find((p) => p.playerName === "Marcos")!;
+    expect(aggri.blocks).toBe(1);
+    expect(aggri.resourcesMissed).toBe(4);
+    expect(aggri.stolenCards).toBe(1);
+    expect(marcos.blocks).toBe(1);
+    expect(marcos.resourcesMissed).toBe(2);
+  });
+});

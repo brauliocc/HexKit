@@ -12,7 +12,8 @@ export type RobberEvent =
   | { kind: "blocked"; victim: string; resource: string | null; count: number }
   | { kind: "robberPlaced"; player: string; tile: string }
   | { kind: "tileBlocked"; tile: string; resource: string | null }
-  | { kind: "knight"; player: string };
+  | { kind: "knight"; player: string }
+  | { kind: "production"; player: string; rollSum: number; resources: Record<string, number> };
 
 const RESOURCES = ["lumber", "brick", "wool", "grain", "ore"];
 
@@ -67,11 +68,8 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
       get(e.player).robberMoves += 1;
     } else if (e.kind === "knight") {
       get(e.player).knightsUsed += 1;
-    } else if (e.kind === "tileBlocked") {
-      // Victim/amount not in log; track as tile event under Robber pseudo-row.
-      const v = get("Robber (tile)");
-      v.blocks += 1;
-      if (e.resource) v.missedByResource[e.resource] = (v.missedByResource[e.resource] ?? 0) + 1;
+    } else if (e.kind === "tileBlocked" || e.kind === "production") {
+      // Handled by adjacency inference below.
     } else {
       const v = get(e.victim);
       v.blocks += 1;
@@ -79,5 +77,39 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
       if (e.resource) v.missedByResource[e.resource] = (v.missedByResource[e.resource] ?? 0) + e.count;
     }
   }
-  return [...by.values()].sort((a, b) => a.playerName.localeCompare(b.playerName));
+  // Adjacency inference: production on roll N of resource R implies the
+  // player sits on an N/R tile; amount = max observed (1 settlement,
+  // 2 city, multiples for several settlements). Duplicate N/R hexes are
+  // indistinguishable in the log — best-effort.
+  const adjacency = new Map<string, Map<string, number>>();
+  for (const e of events) {
+    if (e.kind !== "production") continue;
+    get(e.player);
+    for (const [resource, count] of Object.entries(e.resources)) {
+      const tile = `${e.rollSum} ${resource}`;
+      let tiles = adjacency.get(e.player.toLowerCase());
+      if (!tiles) { tiles = new Map(); adjacency.set(e.player.toLowerCase(), tiles); }
+      tiles.set(tile, Math.max(tiles.get(tile) ?? 0, count));
+    }
+  }
+  // Retroactive: placements/blocked rolls apply to adjacency learned later.
+  for (const e of events) {
+    if (e.kind === "robberPlaced") {
+      for (const [player, tiles] of adjacency) {
+        if (tiles.has(e.tile)) get(player).blocks += 1;
+      }
+    } else if (e.kind === "tileBlocked") {
+      for (const [player, tiles] of adjacency) {
+        const amount = tiles.get(e.tile);
+        if (amount) {
+          const v = get(player);
+          v.resourcesMissed += amount;
+          if (e.resource) v.missedByResource[e.resource] = (v.missedByResource[e.resource] ?? 0) + amount;
+        }
+      }
+    }
+  }
+  return [...by.values()]
+    .filter((p) => p.playerName !== "Robber (tile)")
+    .sort((a, b) => a.playerName.localeCompare(b.playerName));
 }

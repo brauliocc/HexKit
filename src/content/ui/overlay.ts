@@ -577,12 +577,10 @@ export class HexKitOverlay {
     const real = players.filter((p) => p.playerName !== "Robber (tile)");
     body.innerHTML = real.length === 0
       ? `<tr><td class="empty-cell" colspan="3">No robber events recorded yet.</td></tr>`
-      : real.map((p) => `<tr><th scope="row">${escapeText(p.playerName)}</th><td>${p.stolenFromTimes}</td><td>${p.stealsMade}</td></tr>`).join("");
+      : real.map((p) => `<tr><th scope="row">${escapeText(p.playerName)}</th><td>${p.blocks}</td><td>${p.stolenCards}</td><td>${p.resourcesMissed}</td></tr>`).join("");
     if (summary) {
       const missed = tile ? Object.entries(tile.missedByResource).map(([r, q]) => `${q} ${r}`).join(", ") : "";
-      summary.textContent = tile && tile.blocks > 0
-        ? `Blocked rolls (tile): ${tile.blocks}${missed ? ` · missed production by tile: ${missed}` : ""}. Log does not name who was blocked.`
-        : "Blocked rolls (tile): 0. Log does not name who was blocked.";
+      summary.textContent = "Blocked/Missed inferred from production history (log has no adjacency).";
     }
   }
 
@@ -725,7 +723,7 @@ export class HexKitOverlay {
               <strong>Steals &amp; blocks</strong>
             </div></div>
             <div class="table-wrap"><table>
-              <thead><tr><th scope="col">Player</th><th scope="col" title="Times stolen from (1 card each)">Stolen from</th><th scope="col" title="Steals made">Steals</th></tr></thead>
+              <thead><tr><th scope="col">Player</th><th scope="col" title="Times robber placed on their tile (inferred adjacency)">Blocked</th><th scope="col" title="Cards stolen from them">Stolen</th><th scope="col" title="Cards missed while blocked (inferred)">Missed</th></tr></thead>
               <tbody class="robber-table-body"></tbody>
             </table></div>
             <p class="robber-tile-summary dice-explanation"></p>
