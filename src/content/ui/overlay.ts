@@ -1138,7 +1138,9 @@ const STYLES = `
   .view-button:hover, .view-button:focus-visible { border-color: var(--hexkit-accent); outline: none; }
   .dice-explanation { color: var(--hexkit-muted); font-size: 10px; line-height: 1.4; margin: 0; padding: 0 12px 9px; }
   .table-wrap { overflow-x: auto; overflow-y: visible; }
-  .tab-bar { display: flex; gap: 4px; flex-wrap: wrap; margin: 8px 0; }
+  .tab-bar { display: flex; gap: 4px; flex-wrap: wrap; margin: 8px 14px; }
+  .dice-card, .player-luck-card, .current-luck-container, .turn-timer-card, .robber-card, .settings-panel { margin: 0 14px 10px; }
+  .build-stamp { padding: 0 16px; margin: 6px 0 0; font-size: 10px; opacity: 0.65; }
   .tab-button { flex: 1; min-width: 0; padding: 6px 2px; font-size: 11.5px; border-radius: 8px; border: 1px solid var(--hexkit-border, #ccc); background: transparent; color: inherit; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tab-button.tab-active { background: var(--hexkit-accent, #2563eb); color: #fff; }
   .turn-timer-card table, .robber-card table { font-size: 10.5px; table-layout: fixed; width: 100%; }
