@@ -160,7 +160,7 @@ export class HexKitOverlay {
     bar.setAttribute("role", "tablist");
     const defs: Array<[string, string, string[]]> = [
       ["dice", "Dice", [".dice-card"]],
-      ["players", "Players", [".player-luck-card", ".current-luck-container"]],
+      ["players", "Players", [".current-luck-container"]],
       ["timer", "Timer", [".turn-timer-card"]],
       ["robber", "Robber", [".robber-card"]],
       ["settings", "Settings", [".settings-panel"]],
@@ -322,8 +322,8 @@ export class HexKitOverlay {
     this.root.classList.toggle("compact", settings.compactMode);
     // Exactly one luck card at a time: live during the game, end-game after
     // finalize. update() used to unhide both on every settings change.
-    this.playerLuckCard.hidden = !settings.playerLuckEnabled || !this.finalized;
-    this.currentLuckContainer.hidden = !settings.playerLuckEnabled || this.finalized;
+    this.playerLuckCard.hidden = true;
+    this.currentLuckContainer.hidden = !settings.playerLuckEnabled || this.currentTab !== "players";
     this.turnTimerCard.hidden = !settings.turnTimerEnabled;
     const diceCard = this.shadow.querySelector<HTMLElement>(".dice-card");
     if (diceCard) diceCard.hidden = !settings.diceTrackingEnabled;
@@ -483,7 +483,7 @@ export class HexKitOverlay {
   setPlayerLuck(players: PlayerLuck[], finalized = true): void {
     this.finalized = finalized;
     // End-game luck card (finalized)
-    this.playerLuckCard.hidden = !finalized || !this.settings.playerLuckEnabled || this.currentTab !== "players";
+    this.playerLuckCard.hidden = true; // merged into single Luck view below
     this.playersTable.innerHTML = players.length === 0
       ? `<tr><td class="empty-cell" colspan="4">No player-attributed rolls yet.</td></tr>`
       : players.map((player) => `
@@ -500,7 +500,9 @@ export class HexKitOverlay {
 
     // Current luck container (shows during game). Render into the body
     // element so the card heading is not wiped out.
-    this.currentLuckContainer.hidden = finalized || !this.settings.playerLuckEnabled || this.currentTab !== "players";
+    this.currentLuckContainer.hidden = !this.settings.playerLuckEnabled || this.currentTab !== "players";
+    const luckHeading = this.currentLuckContainer.querySelector("strong");
+    if (luckHeading) luckHeading.textContent = finalized ? "Final player luck" : "Live player luck";
     const currentLuckBody = this.currentLuckContainer.querySelector<HTMLElement>(".current-luck-body") ?? this.currentLuckContainer;
     currentLuckBody.innerHTML = players.length === 0
       ? `<div class="empty-cell">No player-attributed rolls yet.</div>`
@@ -568,11 +570,20 @@ export class HexKitOverlay {
   setRobberStats(players: PlayerRobberStats[]): void {
     const card = this.shadow.querySelector<HTMLDivElement>(".robber-card");
     const body = this.shadow.querySelector<HTMLTableSectionElement>(".robber-table-body");
+    const summary = this.shadow.querySelector<HTMLParagraphElement>(".robber-tile-summary");
     if (!card || !body) return;
     card.hidden = !this.settings.robberTrackingEnabled || this.currentTab !== "robber";
-    body.innerHTML = players.length === 0
-      ? `<tr><td class="empty-cell" colspan="5">No robber events recorded yet.</td></tr>`
-      : players.map((p) => `<tr><th scope="row">${escapeText(p.playerName)}</th><td>${p.stolenFromTimes}</td><td>${p.stolenCards}</td><td>${p.blocks}</td><td>${p.resourcesMissed}</td></tr>`).join("");
+    const tile = players.find((p) => p.playerName === "Robber (tile)");
+    const real = players.filter((p) => p.playerName !== "Robber (tile)");
+    body.innerHTML = real.length === 0
+      ? `<tr><td class="empty-cell" colspan="3">No robber events recorded yet.</td></tr>`
+      : real.map((p) => `<tr><th scope="row">${escapeText(p.playerName)}</th><td>${p.stolenFromTimes}</td><td>${p.stealsMade}</td></tr>`).join("");
+    if (summary) {
+      const missed = tile ? Object.entries(tile.missedByResource).map(([r, q]) => `${q} ${r}`).join(", ") : "";
+      summary.textContent = tile && tile.blocks > 0
+        ? `Blocked rolls (tile): ${tile.blocks}${missed ? ` · missed production by tile: ${missed}` : ""}. Log does not name who was blocked.`
+        : "Blocked rolls (tile): 0. Log does not name who was blocked.";
+    }
   }
 
   setFullscreenState(active: boolean): void {
@@ -714,9 +725,10 @@ export class HexKitOverlay {
               <strong>Steals &amp; blocks</strong>
             </div></div>
             <div class="table-wrap"><table>
-              <thead><tr><th scope="col">Player</th><th scope="col" title="Times stolen from">Stolen</th><th scope="col" title="Cards stolen from them">Cards</th><th scope="col" title="Times blocked by robber">Blocks</th><th scope="col" title="Resources missed while blocked">Missed</th></tr></thead>
+              <thead><tr><th scope="col">Player</th><th scope="col" title="Times stolen from (1 card each)">Stolen from</th><th scope="col" title="Steals made">Steals</th></tr></thead>
               <tbody class="robber-table-body"></tbody>
             </table></div>
+            <p class="robber-tile-summary dice-explanation"></p>
           </div>
           <p class="build-stamp">HexKit build ${typeof __HEXKIT_BUILD__ !== "undefined" ? __HEXKIT_BUILD__ : "dev"}</p>
           <div class="panel-actions">
