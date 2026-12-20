@@ -131,7 +131,14 @@ export class HexKitOverlay {
     });
 
     this.toggleButton.addEventListener("click", () => this.toggleExpanded());
-    this.settingsButton.addEventListener("click", () => { this.expanded = true; this.panel.hidden = false; this.selectTab("settings", true); });
+    this.settingsButton.addEventListener("click", () => {
+      // Force open even when minimized: clear minimized state + persist.
+      this.expanded = true;
+      this.panel.hidden = false;
+      this.panel.classList.remove("minimized");
+      this.selectTab("settings", false);
+      void this.onSettingsPatch({ panelMinimized: false, panelTab: "settings" });
+    });
     this.closeSettingsButton.addEventListener("click", () => this.closeSettings());
     this.shadow.querySelector<HTMLButtonElement>(".reset-button")!.addEventListener("click", () => this.onReset());
     this.shadow.querySelector<HTMLButtonElement>(".finalize-button")!.addEventListener("click", () => this.onFinalize());
