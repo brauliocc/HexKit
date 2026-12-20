@@ -18,6 +18,9 @@ export class AutoRollTracker {
   private lastRollTime = 0;
   private totalAutoRolls = 0;
   private lastError: string | null = null;
+  private devBought = 0;
+  private devUsed = 0;
+  private heldNoticeAt = 0;
   private readonly ROLL_COOLDOWN_MS = 2000; // Prevent rapid re-rolling
   private readonly POLLING_INTERVAL_MS = 500; // Check every second
 
@@ -113,6 +116,15 @@ export class AutoRollTracker {
     if (!decision || !rollButton) {
       return;
     }
+    this.scanDevCards();
+    if (this.devBought - this.devUsed > 0) {
+      // Any dev card in hand (could be a playable Knight) blocks auto-roll.
+      if (Date.now() - this.heldNoticeAt > 10000) {
+        this.heldNoticeAt = Date.now();
+        this.emitEvent({ type: "held-dev-card", timestamp: Date.now(), playerName: this.currentUserName ?? "you", message: "Auto-roll held: you have a development card in hand." });
+      }
+      return;
+    }
 
     const now = Date.now();
     if (now - this.lastRollTime < this.ROLL_COOLDOWN_MS) {
@@ -153,6 +165,24 @@ export class AutoRollTracker {
       console.error("[HexKit:AutoRoll] Error clicking roll button:", error);
       this.emitEvent({ type: "error", timestamp: now, playerName: this.currentUserName ?? "you", message });
     }
+  }
+
+  private scanDevCards(): void {
+    let bought = 0, used = 0;
+    for (const el of Array.from(this.root.querySelectorAll<HTMLElement>("div, li, p"))) {
+      if (el.closest("#hexkit-overlay-host")) continue;
+      const text = (el.textContent ?? "").trim();
+      if (text.length > 100) continue;
+      if (Array.from(el.children).some((c) => /bought|used/i.test(c.textContent ?? ""))) continue;
+      const self = this.currentUserName;
+      const isSelf = /^You\b/.test(text) || (self !== null && text.startsWith(self));
+      if (!isSelf) continue;
+      if (/bought\b.*Development Card/i.test(text) || /^You bought/i.test(text)) bought++;
+      if (/used (Knight|Monopoly|Year of Plenty|Road Building)/i.test(text)) used++;
+    }
+    // Append-only: virtualized log may hide rows; never shrink counts.
+    this.devBought = Math.max(this.devBought, bought);
+    this.devUsed = Math.max(this.devUsed, used);
   }
 
   private emitEvent(event: AutoRollEvent): void {

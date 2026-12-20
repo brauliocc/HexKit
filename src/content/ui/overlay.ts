@@ -67,7 +67,6 @@ export class HexKitOverlay {
   private readonly fullscreenButton: HTMLButtonElement;
   private readonly toggleButton: HTMLButtonElement;
   private readonly settingsButton: HTMLButtonElement;
-  private readonly closeSettingsButton: HTMLButtonElement;
   private readonly minimizeButton: HTMLButtonElement;
   private readonly resetPositionButton: HTMLButtonElement;
   private readonly featureInputs = new Map<keyof Settings, HTMLInputElement>();
@@ -118,7 +117,6 @@ export class HexKitOverlay {
     this.fullscreenButton = this.shadow.querySelector<HTMLButtonElement>(".fullscreen-button")!;
     this.toggleButton = this.shadow.querySelector<HTMLButtonElement>(".toggle-button")!;
     this.settingsButton = this.shadow.querySelector<HTMLButtonElement>(".settings-button")!;
-    this.closeSettingsButton = this.shadow.querySelector<HTMLButtonElement>(".close-settings")!;
     this.minimizeButton = this.shadow.querySelector<HTMLButtonElement>(".minimize-button")!;
     this.resetPositionButton = this.shadow.querySelector<HTMLButtonElement>(".reset-position-button")!;
 
@@ -132,6 +130,10 @@ export class HexKitOverlay {
 
     this.toggleButton.addEventListener("click", () => this.toggleExpanded());
     this.settingsButton.addEventListener("click", () => {
+      if (this.currentTab === "settings" && !this.panel.classList.contains("minimized") && this.expanded) {
+        void this.onSettingsPatch({ panelMinimized: true });
+        return;
+      }
       // Force open even when minimized: clear minimized state + persist.
       this.expanded = true;
       this.panel.hidden = false;
@@ -139,7 +141,6 @@ export class HexKitOverlay {
       this.selectTab("settings", false);
       void this.onSettingsPatch({ panelMinimized: false, panelTab: "settings" });
     });
-    this.closeSettingsButton.addEventListener("click", () => this.closeSettings());
     this.shadow.querySelector<HTMLButtonElement>(".reset-button")!.addEventListener("click", () => this.onReset());
     this.shadow.querySelector<HTMLButtonElement>(".finalize-button")!.addEventListener("click", () => this.onFinalize());
     this.fullscreenButton.addEventListener("click", () => this.onFullscreen());
@@ -509,7 +510,7 @@ export class HexKitOverlay {
     // element so the card heading is not wiped out.
     this.currentLuckContainer.hidden = !this.settings.playerLuckEnabled || this.currentTab !== "players";
     const luckHeading = this.currentLuckContainer.querySelector("strong");
-    if (luckHeading) luckHeading.textContent = finalized ? "Final player luck" : "Live player luck";
+    if (luckHeading) luckHeading.textContent = finalized ? "Final luck" : "Luck";
     const currentLuckBody = this.currentLuckContainer.querySelector<HTMLElement>(".current-luck-body") ?? this.currentLuckContainer;
     currentLuckBody.innerHTML = players.length === 0
       ? `<div class="empty-cell">No player-attributed rolls yet.</div>`
@@ -701,7 +702,7 @@ export class HexKitOverlay {
           <div class="current-luck-container" hidden>
             <div class="dice-card-heading">
               <div>
-                <span class="summary-label">Current luck</span>
+                <span class="summary-label">Luck (vs expected avg 7.0)</span>
                 <strong>Live player stats</strong>
               </div>
             </div>
@@ -735,7 +736,6 @@ export class HexKitOverlay {
             </table></div>
             <p class="robber-tile-summary dice-explanation"></p>
           </div>
-          <p class="build-stamp">HexKit build ${typeof __HEXKIT_BUILD__ !== "undefined" ? __HEXKIT_BUILD__ : "dev"}</p>
           <div class="panel-actions">
             <button class="secondary-button fullscreen-button" type="button" aria-pressed="false">Fullscreen</button>
             <button class="secondary-button finalize-button" type="button">Finalize game</button>
@@ -747,7 +747,7 @@ export class HexKitOverlay {
                 <p class="eyebrow">SETTINGS</p>
                 <h2>HexKit controls</h2>
               </div>
-              <button class="close-settings" type="button" aria-label="Close settings">×</button>
+              <p class="build-stamp">HexKit build ${typeof __HEXKIT_BUILD__ !== "undefined" ? __HEXKIT_BUILD__ : "dev"}</p>
             </div>
             <label class="setting-row main-setting">
               <input type="checkbox" data-setting="panelEnabled" />

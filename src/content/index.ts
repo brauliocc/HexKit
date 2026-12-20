@@ -210,7 +210,9 @@ async function start(): Promise<void> {
 
     // Use document.body as the root to observe for turn changes
     autoRollTracker = new AutoRollTracker(document.body, (event) => {
-      if (event.type === "rolled") {
+      if (event.type === "held-dev-card") {
+        overlay.setStatus(event.message ?? "Auto-roll held: development card in hand.");
+      } else if (event.type === "rolled") {
         overlay.setStatus(`Auto-rolled dice for ${event.playerName}`);
       } else if (event.type === "error") {
         overlay.setStatus(`Auto-roll error: ${event.message}`);

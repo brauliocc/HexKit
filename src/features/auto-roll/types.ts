@@ -4,7 +4,7 @@
 
 export type AutoRollListener = (event: AutoRollEvent) => void;
 
-export type AutoRollEventType = "rolled" | "error" | "not-your-turn" | "button-not-found";
+export type AutoRollEventType = "rolled" | "error" | "held-dev-card" | "not-your-turn" | "button-not-found";
 
 export type AutoRollEvent = {
   type: AutoRollEventType;

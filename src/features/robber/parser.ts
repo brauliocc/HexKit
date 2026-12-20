@@ -19,11 +19,11 @@ const RESOURCES = ["lumber", "brick", "wool", "grain", "ore"];
 
 export function parseRobberLogText(text: string): RobberEvent | null {
   const t = text.replace(/\s+/g, " ").trim();
-  let m = t.match(/^(.+?)\s+stole\s+(?:(\d+)\s+cards?\s+|a card\s+|Resource Card\s+)?from\s+(.+?)\.?$/i);
+  let m = t.match(/^(.+?)\s+stole\s+(?:(\d+)\s+cards?\s+|a card\s+|Resource Card\s+|lumber\s+|brick\s+|wool\s+|grain\s+|ore\s+)?from\s+(.+?)\.?$/i);
   if (m) return { kind: "steal", thief: m[1].trim(), victim: m[3].trim(), cards: m[2] ? Number(m[2]) : 1 };
-  m = t.match(/^(.+?)\s+moved Robber\b.*?to\s+(?:prob_(\d+)\s+)?(lumber|brick|wool|grain|ore)?/i);
+  m = t.match(/^(.+?)\s+moved Robber\b.*?to\s+(?:prob_)?(\d+)?\s*(lumber|brick|wool|grain|ore)?/i);
   if (m) return { kind: "robberPlaced", player: m[1].trim(), tile: `${m[2] ?? "?"} ${m[3]?.toLowerCase() ?? ""}`.trim() };
-  m = t.match(/^(?:prob_(\d+)\s+)?(lumber|brick|wool|grain|ore)?\s*(?:tile\s+)?is blocked by the Robber/i);
+  m = t.match(/^(?:prob_)?(\d+)?\s*(lumber|brick|wool|grain|ore)?\s*(?:tile\s+)?is blocked by the Robber/i);
   if (m) return { kind: "tileBlocked", tile: `${m[1] ?? "?"} ${m[2]?.toLowerCase() ?? ""}`.trim(), resource: m[2]?.toLowerCase() ?? null };
   m = t.match(/^(.+?)\s+used Knight/i);
   if (m) return { kind: "knight", player: m[1].trim() };

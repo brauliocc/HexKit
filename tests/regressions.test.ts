@@ -312,3 +312,30 @@ describe("robber per-player inference", () => {
     expect(marcos.resourcesMissed).toBe(2);
   });
 });
+
+describe("robber live sequence Dec 20 (alt text absent from textContent)", () => {
+  it("parses botCard/Andrew231/You variants", () => {
+    const rows = [
+      "botCard used Knight",
+      "botCard moved Robber to 5 grain tile",
+      "botCard stole from Dustin",
+      "5 grain tile is blocked by the Robber. No resources produced",
+      "Andrew231 bought",
+      "Andrew231 used Knight",
+      "Andrew231 moved Robber to 9 wool tile",
+      "You stole Lumber from Dustin",
+      "Dustin got Grain",
+    ];
+    const events = rows.map(parseRobberLogText).filter(Boolean) as never[];
+    const stats = calculateRobberStats([
+      ...events,
+      { kind: "production", player: "Dustin", rollSum: 5, resources: { grain: 1 } },
+    ]);
+    const dustin = stats.find((p) => p.playerName === "Dustin")!;
+    expect(dustin.stolenCards).toBe(2);
+    expect(dustin.blocks).toBe(1);
+    expect(dustin.resourcesMissed).toBe(1);
+    expect(stats.some((p) => p.playerName === "botCard")).toBe(true);
+    expect(stats.some((p) => p.playerName === "Andrew231")).toBe(true);
+  });
+});
