@@ -90,7 +90,9 @@ export function playerNamesFromRowTexts(texts: readonly string[]): string[] {
     if (!m) continue;
     const name = m[1].trim();
     if (!name || name.length > 32 || /[:/]/.test(name)) continue;
-    if (/^(prob_|no player|game|the robber)/i.test(name)) continue;
+    // Pseudo-players: "Sevens 0/0" appeared as a robber-table row live
+    // (Dec 21 game7961) — sevens are a summary count, not a player.
+    if (/^(prob_|no player|game|the robber|sevens?|dice statistics|robber \(tile\))\b/i.test(name)) continue;
     names.set(canonicalPlayerKey(name), displayPlayerName(name));
   }
   return [...names.values()];

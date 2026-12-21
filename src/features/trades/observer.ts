@@ -37,8 +37,12 @@ export function tradeOfferFingerprint(
 
 /**
  * Per-offer lifecycle state. Colonist's decline X toggles "blocked
- * trading with X" (Dec 21 live), so a decline click must happen at most
- * once per offer fingerprint — retry clicks un-block. When the offer
+ * trading with X" (Dec 21 live), so decline clicks are capped: one
+ * initial click, plus ONE retry only if an extended confirmation poll
+ * saw no blocked signal at all (a registered click would have produced
+ * one, so the retry is the first effective click — Dec 21 game7961 a
+ * click intermittently had no effect). Total clicks per offer <= 2.
+ * When the offer
  * fingerprint changes, handled state resets so a new (e.g. affordable)
  * offer is never acted on from the previous offer's stale state (the
  * Gordon anomaly: affordable offer got blocked/unblocked + panel closed
@@ -49,7 +53,7 @@ export function tradeOfferFingerprint(
 export class OfferLifecycleTracker {
   private current: string | null = null;
   private readonly handled = new Set<string>();
-  private readonly declineClicked = new Set<string>();
+  private readonly declineClicked = new Map<string, number>();
 
   observe(fingerprint: string): { isNewOffer: boolean; alreadyHandled: boolean } {
     const isNewOffer = this.current !== null && this.current !== fingerprint;
@@ -62,15 +66,29 @@ export class OfferLifecycleTracker {
     this.handled.add(fingerprint);
   }
 
-  /** True exactly once per fingerprint; records the click. */
+  /** True exactly once per fingerprint (the initial click); records it. */
   shouldClickDecline(fingerprint: string): boolean {
     if (this.declineClicked.has(fingerprint)) return false;
-    this.declineClicked.add(fingerprint);
+    this.declineClicked.set(fingerprint, 1);
+    return true;
+  }
+
+  /**
+   * The single permitted retry: only after exactly one click AND no
+   * confirmation signal of any kind. A confirmation (blocked log row /
+   * DOM blocked state / panel or prompt gone) means the first click
+   * registered, so retrying would toggle block OFF — never retry then.
+   * Caps total clicks per offer at 2.
+   */
+  shouldRetryDecline(fingerprint: string, signal: DeclineVerification): boolean {
+    if (signal !== null) return false;
+    if (this.declineClicked.get(fingerprint) !== 1) return false;
+    this.declineClicked.set(fingerprint, 2);
     return true;
   }
 
   declineClickCount(fingerprint: string): number {
-    return this.declineClicked.has(fingerprint) ? 1 : 0;
+    return this.declineClicked.get(fingerprint) ?? 0;
   }
 
   get hasState(): boolean {
@@ -84,7 +102,7 @@ export class OfferLifecycleTracker {
   }
 }
 
-export type DeclineVerification = "blocked-trading-log" | "panel-closed" | "prompt-gone" | null;
+export type DeclineVerification = "blocked-trading-log" | "dom-blocked-state" | "panel-closed" | "prompt-gone" | null;
 
 /**
  * A decline is verified by a new "blocked trading with X" log row — the
@@ -157,6 +175,13 @@ export class TradeObserver {
     } else if (offerPresent && this.statusFingerprint !== null) {
       this.statusFingerprint = null;
       this.listener("Trade detected — evaluating offer…", false);
+    } else if (!offerPresent && this.statusFingerprint !== null) {
+      // Offer closed (answered/expired/turn moved on, e.g. Roll Dice
+      // prompt at own turn start): status must never describe a closed
+      // offer (Dec 21 game7961 lagged once at turn start).
+      this.statusFingerprint = null;
+      hexkitLog("TRADE", "offer gone; clearing trade status");
+      this.listener("Tracking dice rolls in this game.", false);
     }
     if (this.busy) return;
     // Legacy inline trade elements (speculative structure, kept for safety).
@@ -311,11 +336,10 @@ export class TradeObserver {
       // and clicking a detached node silently does nothing.
       const freshDecline = findByTooltip(this.root, "Reject Trade") ??
         findDeclineButton(this.root) ?? findDeclineByGeometry(this.root) ?? decline;
-      const signal = await this.clickDeclineOnce(freshDecline, offerer, before);
-      // Handled either way: never click the toggle again for this offer.
+      const { signal, clicks } = await this.clickDecline(freshDecline, offerer, before, fingerprint);
       this.lifecycle.markHandled(fingerprint);
-      hexkitLog("TRADE", `decline click count 1, verification: ${signal ?? "none"}`, { fingerprint, offerer });
-      if (signal === "blocked-trading-log") {
+      hexkitLog("TRADE", `decline clicks ${clicks}, verification: ${signal ?? "none"}`, { fingerprint, offerer });
+      if (signal === "blocked-trading-log" || signal === "dom-blocked-state") {
         this.listener(
           `Auto-declined (blocked trading with ${offerer ?? "offerer"}) — panel stays open while the offer is open to others.`,
           true,
@@ -324,7 +348,7 @@ export class TradeObserver {
         this.listener(reason, true);
       } else {
         this.listener(
-          "Decline clicked once but no blocked-trading confirmation seen — not clicking again (the X toggles block/unblock); check the panel.",
+          `Decline clicked ${clicks === 2 ? "twice (one retry after no confirmation)" : "once"} but no blocked-trading confirmation seen — not clicking again (the X toggles block/unblock); check the panel.`,
           false,
         );
       }
@@ -334,17 +358,22 @@ export class TradeObserver {
   }
 
   /**
-   * Click the decline X exactly ONCE and verify by the blocked-trading
-   * log row (or panel/prompt disappearance). The X toggles block/unblock,
-   * so the previous verify-by-panel-close loop — clicking control, then
-   * child, then parent, up to 3 attempts — toggled blocked/unblocked
-   * repeatedly live (Dec 21) while the panel legitimately stayed open.
+   * Click the decline X and verify by the blocked-trading log row, DOM
+   * blocked state, or panel/prompt disappearance. The X toggles
+   * block/unblock, so clicks are capped at 2 per offer: the initial
+   * pointer-sequence click, and — only if an extended poll (~3.2s) sees
+   * NO confirmation signal at all, meaning the click never registered
+   * (Dec 21 game7961 intermittent no-effect click) — one retry with a
+   * different method (plain click on the element at the control's
+   * center point). Any blocked signal during the wait aborts the retry:
+   * retrying a registered click would un-block.
    */
-  private async clickDeclineOnce(
+  private async clickDecline(
     decline: HTMLElement,
     offerer: string | null,
     before: BlockedTradingState,
-  ): Promise<DeclineVerification> {
+    fingerprint: string,
+  ): Promise<{ signal: DeclineVerification; clicks: number }> {
     const panel = findTradePanel(this.root);
     if (panel) {
       hexkitLog("TRADE", "panel action controls (left-to-right)", {
@@ -352,19 +381,73 @@ export class TradeObserver {
         controls: findTradeActionControls(panel).map(describeElement),
       });
     }
-    const target = decline.isConnected
-      ? decline
-      : findByTooltip(this.root, "Reject Trade") ??
-        findDeclineButton(this.root) ?? findDeclineByGeometry(this.root);
+    const findDecline = () => findByTooltip(this.root, "Reject Trade") ??
+      findDeclineButton(this.root) ?? findDeclineByGeometry(this.root);
+    const target = decline.isConnected ? decline : findDecline();
     if (!target) {
       hexkitLog("TRADE", "decline control detached and not re-found; no click sent", { offerer });
-      return null;
+      return { signal: null, clicks: 0 };
     }
-    hexkitLog("TRADE", "decline click (single, toggle control)", {
-      offerer, clickCount: 1, target: describeElement(target), blockedStateBefore: before,
+    const pressedBefore = target.getAttribute("aria-pressed");
+    hexkitLog("TRADE", "decline click attempt 1 (pointer sequence)", {
+      offerer, clickCount: 1, method: "pointer-sequence",
+      target: describeElement(target), rect: rectOf(target), blockedStateBefore: before,
     });
     dispatchClickSequence(target);
-    for (let i = 0; i < 6; i++) {
+    let signal = await this.pollDeclineConfirmation(offerer, before, pressedBefore);
+    if (signal) return { signal, clicks: 1 };
+
+    // No confirmation after extended poll: first click did not register.
+    // Abort retry if the offer changed underneath us or panel is gone
+    // (poll would have signalled panel-closed/prompt-gone, but re-check
+    // the fingerprint so a retry never lands on a different offer).
+    const latestRow = findLatestTradeLogRow(this.root);
+    const latest = latestRow ? parseWantsToGiveRow(latestRow) : null;
+    const latestFingerprint = latest
+      ? tradeOfferFingerprint(latest.offerer ?? null, latest.offered, latest.requested)
+      : null;
+    if (latestFingerprint !== null && latestFingerprint !== fingerprint) {
+      hexkitLog("TRADE", "offer changed before decline retry; aborting retry", {
+        evaluated: fingerprint, current: latestFingerprint,
+      });
+      return { signal: null, clicks: 1 };
+    }
+    if (!this.lifecycle.shouldRetryDecline(fingerprint, signal)) {
+      hexkitLog("TRADE", "decline retry not permitted (cap/signal); stopping", { offerer });
+      return { signal: null, clicks: this.lifecycle.declineClickCount(fingerprint) };
+    }
+    const retryBase = findDecline() ?? target;
+    const rect = retryBase.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const atPoint = document.elementFromPoint(cx, cy);
+    const retryTarget = (atPoint instanceof HTMLElement && retryBase.contains(atPoint))
+      ? atPoint
+      : largestChild(retryBase) ?? retryBase;
+    hexkitLog("TRADE", "decline click attempt 2 (retry, plain click at center)", {
+      offerer, clickCount: 2, method: "plain-click-center-element",
+      target: describeElement(retryTarget), rect: rectOf(retryTarget),
+      blockedStateBefore: blockedTradingState(this.root, offerer),
+    });
+    retryTarget.click();
+    signal = await this.pollDeclineConfirmation(offerer, before, pressedBefore);
+    if (!signal) {
+      hexkitLog("TRADE", "decline not verified after retry; no further clicks (cap 2)", {
+        offerer, blockedStateAfter: blockedTradingState(this.root, offerer),
+      });
+    }
+    return { signal, clicks: 2 };
+  }
+
+  /** Extended confirmation poll (~3.2s): blocked log row, DOM blocked
+   * state (aria-pressed flipping true on the decline control), or
+   * panel/prompt disappearance. */
+  private async pollDeclineConfirmation(
+    offerer: string | null,
+    before: BlockedTradingState,
+    pressedBefore: string | null,
+  ): Promise<DeclineVerification> {
+    for (let i = 0; i < 8; i++) {
       await sleep(400);
       const after = blockedTradingState(this.root, offerer);
       const signal = declineVerificationSignal(
@@ -377,10 +460,16 @@ export class TradeObserver {
         hexkitLog("TRADE", `decline verified: ${signal}`, { offerer, blockedStateAfter: after });
         return signal;
       }
+      const declineNow = findByTooltip(this.root, "Reject Trade") ??
+        findDeclineButton(this.root) ?? findDeclineByGeometry(this.root);
+      if (declineNow && pressedBefore !== "true" &&
+          declineNow.getAttribute("aria-pressed") === "true") {
+        hexkitLog("TRADE", "decline verified: dom-blocked-state", {
+          offerer, target: describeElement(declineNow),
+        });
+        return "dom-blocked-state";
+      }
     }
-    hexkitLog("TRADE", "decline not verified within 2.4s; not re-clicking toggle", {
-      offerer, blockedStateAfter: blockedTradingState(this.root, offerer),
-    });
     return null;
   }
 
@@ -404,6 +493,23 @@ export class TradeObserver {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function rectOf(el: HTMLElement): { x: number; y: number; w: number; h: number } {
+  const r = el.getBoundingClientRect();
+  return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+}
+
+function largestChild(el: HTMLElement): HTMLElement | null {
+  let best: HTMLElement | null = null;
+  let bestArea = 0;
+  for (const child of Array.from(el.children)) {
+    if (!(child instanceof HTMLElement)) continue;
+    const r = child.getBoundingClientRect();
+    const area = r.width * r.height;
+    if (area > bestArea) { bestArea = area; best = child; }
+  }
+  return best;
 }
 
 function dispatchClickSequence(el: HTMLElement): void {

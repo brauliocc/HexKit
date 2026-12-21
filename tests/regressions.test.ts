@@ -877,3 +877,57 @@ describe("robber table seeds all players (Dec 21 Kemme omitted)", () => {
       .toMatchObject({ blocks: 1, stolenCards: 1 });
   });
 });
+
+import { calculateDiceStats } from "../src/features/dice/statistics";
+
+describe("Dec 21 game7961: decline retry cap, Sevens row, stale trade status", () => {
+  it("no confirmation => exactly one retry, then stop (cap 2)", () => {
+    const t = new OfferLifecycleTracker();
+    const fp = tradeOfferFingerprint("Arlena", { brick: 1 }, { lumber: 1 });
+    t.observe(fp);
+    expect(t.shouldClickDecline(fp)).toBe(true);
+    // Extended poll saw nothing: retry is first effective click.
+    expect(t.shouldRetryDecline(fp, null)).toBe(true);
+    expect(t.declineClickCount(fp)).toBe(2);
+    // Still nothing after retry: no third click, ever.
+    expect(t.shouldRetryDecline(fp, null)).toBe(false);
+    expect(t.shouldClickDecline(fp)).toBe(false);
+    expect(t.declineClickCount(fp)).toBe(2);
+  });
+  it("confirmation => no retry (retry would un-block)", () => {
+    for (const signal of ["blocked-trading-log", "dom-blocked-state", "panel-closed", "prompt-gone"] as const) {
+      const t = new OfferLifecycleTracker();
+      const fp = tradeOfferFingerprint("Arlena", { brick: 1 }, { lumber: 1 });
+      expect(t.shouldClickDecline(fp)).toBe(true);
+      expect(t.shouldRetryDecline(fp, signal)).toBe(false);
+      expect(t.declineClickCount(fp)).toBe(1);
+    }
+  });
+  it("blocked row appearing during wait is a confirmation, aborting retry", () => {
+    const signal = declineVerificationSignal(
+      { count: 0, lastBlocked: null },
+      { count: 1, lastBlocked: true },
+      true, true,
+    );
+    expect(signal).toBe("blocked-trading-log");
+    const t = new OfferLifecycleTracker();
+    const fp = tradeOfferFingerprint("Arlena", { brick: 1 }, { lumber: 1 });
+    expect(t.shouldClickDecline(fp)).toBe(true);
+    expect(t.shouldRetryDecline(fp, signal)).toBe(false);
+  });
+  it("'Sevens' is not seeded as a player; sevens count comes from dice sums", () => {
+    const names = playerNamesFromRowTexts([
+      "Sevens rolled dice_3 dice_4",
+      "Arlena rolled dice_3 dice_4",
+      "Andrew231 got Lumber",
+    ]);
+    expect(names).not.toContain("Sevens");
+    expect(names).toEqual(expect.arrayContaining(["Arlena", "Andrew231"]));
+    const stats = calculateDiceStats([
+      { playerName: "Arlena", total: 7, dice: [3, 4] },
+      { playerName: "Andrew231", total: 7, dice: [2, 5] },
+      { playerName: "Andrew231", total: 8, dice: [4, 4] },
+    ] as never);
+    expect(stats.sums.find((s) => s.total === 7)?.observed).toBe(2);
+  });
+});

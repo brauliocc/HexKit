@@ -455,6 +455,16 @@ export class HexKitOverlay {
   setDiceStats(stats: DiceStats): void {
     this.latestStats = stats;
     this.renderDiceStats(stats);
+    this.updateRobberSummary();
+  }
+
+  /** Sevens are a summary count under the Robber heading, not a player row. */
+  private updateRobberSummary(): void {
+    const summary = this.shadow.querySelector<HTMLParagraphElement>(".robber-tile-summary");
+    if (!summary) return;
+    const sevens = this.latestStats?.sums.find((s) => s.total === 7)?.observed ?? 0;
+    summary.textContent =
+      `Sevens rolled: ${sevens}. Blocked/Missed inferred from production history (log has no adjacency).`;
   }
 
   private renderDiceStats(stats: DiceStats): void {
@@ -583,15 +593,14 @@ export class HexKitOverlay {
   setRobberStats(players: PlayerRobberStats[]): void {
     const card = this.shadow.querySelector<HTMLDivElement>(".robber-card");
     const body = this.shadow.querySelector<HTMLTableSectionElement>(".robber-table-body");
-    const summary = this.shadow.querySelector<HTMLParagraphElement>(".robber-tile-summary");
     if (!card || !body) return;
     card.hidden = !this.settings.robberTrackingEnabled || this.currentTab !== "robber";
-    const tile = players.find((p) => p.playerName === "Robber (tile)");
     // Defensive merge: canonical identity (bot Capon == Capon) even if a
     // caller hands us pre-split rows.
     const merged = new Map<string, PlayerRobberStats>();
     for (const p of players) {
-      if (p.playerName === "Robber (tile)") continue;
+      // Pseudo-rows never render as players (Dec 21 game7961 "Sevens 0/0").
+      if (p.playerName === "Robber (tile)" || canonicalPlayerKey(p.playerName) === "sevens") continue;
       const key = canonicalPlayerKey(p.playerName);
       const existing = merged.get(key);
       if (!existing) merged.set(key, { ...p, playerName: displayPlayerName(p.playerName) });
@@ -603,6 +612,7 @@ export class HexKitOverlay {
       }
     }
     for (const name of this.knownPlayers) {
+      if (canonicalPlayerKey(name) === "sevens") continue;
       const key = canonicalPlayerKey(name);
       if (!merged.has(key)) {
         merged.set(key, { playerName: displayPlayerName(name), stolenFromTimes: 0, stolenCards: 0, stealsMade: 0, robberMoves: 0, knightsUsed: 0, blocks: 0, resourcesMissed: 0, missedByResource: {} });
@@ -612,10 +622,7 @@ export class HexKitOverlay {
     body.innerHTML = real.length === 0
       ? `<tr><td class="empty-cell" colspan="4">No robber events recorded yet.</td></tr>`
       : real.map((p) => `<tr><th scope="row">${escapeText(p.playerName)}</th><td>${p.blocks}</td><td>${p.stolenCards}</td><td>${p.resourcesMissed}</td></tr>`).join("");
-    if (summary) {
-      const missed = tile ? Object.entries(tile.missedByResource).map(([r, q]) => `${q} ${r}`).join(", ") : "";
-      summary.textContent = "Blocked/Missed inferred from production history (log has no adjacency).";
-    }
+    this.updateRobberSummary();
   }
 
   setFullscreenState(active: boolean): void {
