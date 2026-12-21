@@ -752,3 +752,69 @@ describe("Dec 21 steal4597: You row, Blocked double-count, auto-roll veto", () =
     expect(shouldAutoRoll({ buttonFound: true, buttonEnabled: true, activePlayer: "Ellan", currentUserName: "Andrew231" })).toBe(false);
   });
 });
+
+describe("Dec 21 fort8956: city Missed amount + credit reattribution", () => {
+  it("victim settlement amount 1, city evidence, blocked roll => Missed +2", () => {
+    // Pazit: city on blocked 6-grain, Missed rose 1/blocked roll live.
+    const { events } = robberEventsFromRowTexts([
+      "Kelsey moved Robber robber to prob_6 grain tile",
+      "Kelsey stole Resource Card from Pazit",
+      "Pazit built a City city (+1 VP)",
+      "Pazit rolled dice_3 dice_3",
+      "prob_6 grain tile is blocked by the Robber. No Grain was produced",
+    ]);
+    expect(events.some((e) => e.kind === "builtCity")).toBe(true);
+    const pazit = calculateRobberStats(events).find((p) => p.playerName === "Pazit")!;
+    expect(pazit.blocks).toBe(1);
+    expect(pazit.resourcesMissed).toBe(2);
+    expect(pazit.missedByResource.grain).toBe(2);
+  });
+
+  it("city built after a blocked roll upgrades only later blocked rolls", () => {
+    const { events } = robberEventsFromRowTexts([
+      "Kelsey moved Robber robber to prob_6 grain tile",
+      "Kelsey stole Resource Card from Pazit",
+      "Pazit rolled dice_3 dice_3",
+      "prob_6 grain tile is blocked by the Robber. No Grain was produced",
+      "Pazit built a City city (+1 VP)",
+      "Pazit rolled dice_2 dice_4",
+      "prob_6 grain tile is blocked by the Robber. No Grain was produced",
+    ]);
+    const pazit = calculateRobberStats(events).find((p) => p.playerName === "Pazit")!;
+    expect(pazit.blocks).toBe(1);
+    expect(pazit.resourcesMissed).toBe(3); // 1 (settlement) + 2 (city)
+  });
+
+  it("production of 2 is city evidence without a build row, not double-counted with one", () => {
+    const rows = [
+      "Pazit rolled dice_3 dice_3",
+      "Pazit got Grain Grain",
+      "Kelsey moved Robber robber to prob_6 grain tile",
+      "Kelsey stole Resource Card from Pazit",
+      "Pazit built a City city (+1 VP)",
+      "Pazit rolled dice_2 dice_4",
+      "prob_6 grain tile is blocked by the Robber. No Grain was produced",
+    ];
+    const pazit = calculateRobberStats(robberEventsFromRowTexts(rows).events)
+      .find((p) => p.playerName === "Pazit")!;
+    expect(pazit.resourcesMissed).toBe(2);
+  });
+
+  it("credit reattribution is explained in inference notes", () => {
+    // Kelsey production-inferred on 6 grain; Pazit is the steal victim;
+    // Kelsey still producing grain while blocked proves another tile.
+    const { events } = robberEventsFromRowTexts([
+      "Kelsey rolled dice_3 dice_3",
+      "Kelsey got Grain",
+      "Andrew231 moved Robber robber to prob_6 grain tile",
+      "Andrew231 stole Resource Card from Pazit",
+      "Kelsey rolled dice_2 dice_4",
+      "prob_6 grain tile is blocked by the Robber. No Grain was produced",
+      "Kelsey got Grain",
+    ]);
+    const stats = calculateRobberStats(events);
+    expect(stats.find((p) => p.playerName === "Kelsey")!.resourcesMissed).toBe(0);
+    expect(stats.find((p) => p.playerName === "Pazit")!.resourcesMissed).toBe(1);
+    expect(robberInferenceNotes(events).join(" ")).toMatch(/recomputed|reattributed/);
+  });
+});

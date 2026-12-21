@@ -10,6 +10,7 @@ export type RobberEvent =
   | { kind: "robberPlaced"; player: string; tile: string }
   | { kind: "tileBlocked"; tile: string; resource: string | null }
   | { kind: "knight"; player: string }
+  | { kind: "builtCity"; player: string }
   | { kind: "noSteal" }
   | { kind: "production"; player: string; rollSum: number; resources: Record<string, number> };
 
@@ -26,6 +27,9 @@ export function parseRobberLogText(text: string): RobberEvent | null {
   if (/^no player to steal from/i.test(t)) return { kind: "noSteal" };
   m = t.match(/^(.+?)\s+used Knight/i);
   if (m) return { kind: "knight", player: m[1].trim() };
+  // "botAsare built a City city (+1 VP)" — city evidence for Missed amount.
+  m = t.match(/^(.+?)\s+built a City\b/i);
+  if (m) return { kind: "builtCity", player: m[1].trim() };
   m = t.match(/^(.+?)\s+(?:moved|placed)\s+the robber/i);
   if (m) return { kind: "robberMoved", player: m[1].trim() };
   m = t.match(/robber blocked\s+(.+?)(?:'s)?\s+(lumber|brick|wool|grain|ore)?/i);
@@ -94,6 +98,8 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
       if (!duplicatePlacements.has(eventIndex)) get(e.player).robberMoves += 1;
     } else if (e.kind === "knight") {
       get(e.player).knightsUsed += 1;
+    } else if (e.kind === "builtCity") {
+      get(e.player);
     } else if (e.kind === "tileBlocked" || e.kind === "production" || e.kind === "noSteal") {
       // Handled by adjacency inference below.
     } else {
@@ -140,10 +146,31 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
       bump(robberTile === tile ? whileBlocked : unblocked, key, tile, count);
     }
   }
-  const effectiveMissed = (playerKey: string, tile: string): number => {
+  // City evidence (Dec 21 fort8956: Pazit's city on blocked 6-grain,
+  // Missed rose 1/blocked roll instead of 2). Production of 2 already
+  // raises the unblocked amount via bump() above, but a city built after
+  // the last unblocked production of that tile leaves the amount at the
+  // settlement's 1. A "built a City" row by a player with known adjacency
+  // to the tile therefore upgrades that tile's amount to 2 for blocked
+  // rolls AFTER the build (earlier blocked rolls keep the old amount).
+  // Only when the observed amount is still <2, so production evidence
+  // that already reflects the city is never double-counted. Which of a
+  // player's adjacencies the city sits on is not in the log; a city
+  // doubles every tile its vertex touches, so upgrading known
+  // adjacencies is the best available inference.
+  const cityBuilds: { playerKey: string; eventIndex: number }[] = [];
+  events.forEach((e, eventIndex) => {
+    if (e.kind === "builtCity") cityBuilds.push({ playerKey: canonicalPlayerKey(e.player), eventIndex });
+  });
+  const effectiveMissed = (playerKey: string, tile: string, atEventIndex = Infinity): number => {
     const total = unblocked.get(playerKey)?.get(tile) ?? 0;
     const stillGot = whileBlocked.get(playerKey)?.get(tile) ?? 0;
-    return Math.max(0, total - stillGot);
+    const base = Math.max(0, total - stillGot);
+    if (base > 0 && total < 2
+      && cityBuilds.some((c) => c.playerKey === playerKey && c.eventIndex < atEventIndex)) {
+      return Math.max(base, 2 - stillGot);
+    }
+    return base;
   };
   // Retroactive: placements/blocked rolls apply to adjacency learned later.
   // "No player to steal from" proves nobody was adjacent to that placement,
@@ -167,7 +194,7 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
     } else if (e.kind === "tileBlocked") {
       if (placementEmpty) return;
       for (const playerKey of unblocked.keys()) {
-        const amount = effectiveMissed(playerKey, e.tile);
+        const amount = effectiveMissed(playerKey, e.tile, eventIndex);
         if (amount > 0) {
           const v = get(playerKey);
           v.resourcesMissed += amount;
@@ -185,12 +212,29 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
 export function robberInferenceNotes(events: readonly RobberEvent[]): string[] {
   const notes: string[] = [];
   const seen = new Set<string>();
+  const push = (note: string) => { if (!seen.has(note)) { seen.add(note); notes.push(note); } };
   let robberTile: string | null = null;
+  // Players with production-inferred adjacency per tile, to explain
+  // Blocked/Missed credit moving between players as evidence arrives
+  // (Dec 21 fort8956: blocked-6 credit sat on Kelsey mid-game, final
+  // totals correctly on Pazit). Stats are recomputed from the whole
+  // event stream on every scan, so earlier credit is reattributed when
+  // steal-victim / production-while-blocked evidence identifies the
+  // player actually on the blocked tile — final totals are the
+  // recomputed ones, the shift itself is expected.
+  const productionAdjacent = new Map<string, Set<string>>();
   for (const e of events) {
     if (e.kind === "robberPlaced") robberTile = e.tile;
+    if (e.kind === "builtCity") {
+      push(`${displayPlayerName(e.player)} built a City; known adjacencies upgrade to amount 2 for blocked rolls after the build (city tile itself is not in the log)`);
+    }
     if (e.kind === "steal" && robberTile) {
-      const note = `${displayPlayerName(e.victim)} inferred adjacent to ${robberTile} (steal victim must sit on the robber tile); Blocked/Missed credited from steal even without observed production`;
-      if (!seen.has(note)) { seen.add(note); notes.push(note); }
+      push(`${displayPlayerName(e.victim)} inferred adjacent to ${robberTile} (steal victim must sit on the robber tile); Blocked/Missed credited from steal even without observed production`);
+      const others = [...(productionAdjacent.get(robberTile) ?? [])]
+        .filter((p) => canonicalPlayerKey(p) !== canonicalPlayerKey(e.victim));
+      if (others.length > 0) {
+        push(`Blocked/Missed for ${robberTile} is recomputed as evidence arrives: credit may move from ${others.map(displayPlayerName).join(", ")} (production-inferred) to ${displayPlayerName(e.victim)} (steal victim) — final totals are the recomputed ones`);
+      }
     }
     if (e.kind === "noSteal" && robberTile) {
       const note = `nobody adjacent to ${robberTile} ("No player to steal from"); that placement credits no Blocked/Missed`;
@@ -199,10 +243,12 @@ export function robberInferenceNotes(events: readonly RobberEvent[]): string[] {
     if (e.kind === "production") {
       for (const [resource, count] of Object.entries(e.resources)) {
         const tile = `${e.rollSum} ${resource}`;
-        const note = robberTile === tile
-          ? `${displayPlayerName(e.player)} still got ${count} ${resource} on ${e.rollSum} while robber on ${tile} -> has another ${tile} tile; that amount is NOT missed (duplicate-tile ambiguity resolved by production)`
-          : `${displayPlayerName(e.player)} inferred adjacent to ${tile} (got ${count} ${resource} on ${e.rollSum}); duplicate ${tile} hexes are indistinguishable in the log, so Blocked/Missed for this tile is best-effort`;
-        if (!seen.has(note)) { seen.add(note); notes.push(note); }
+        let adjacent = productionAdjacent.get(tile);
+        if (!adjacent) { adjacent = new Set(); productionAdjacent.set(tile, adjacent); }
+        adjacent.add(e.player);
+        push(robberTile === tile
+          ? `${displayPlayerName(e.player)} still got ${count} ${resource} on ${e.rollSum} while robber on ${tile} -> has another ${tile} tile; that amount is NOT missed, and any Blocked/Missed credit previously shown for ${displayPlayerName(e.player)} on ${tile} is reattributed on recompute`
+          : `${displayPlayerName(e.player)} inferred adjacent to ${tile} (got ${count} ${resource} on ${e.rollSum}); duplicate ${tile} hexes are indistinguishable in the log, so Blocked/Missed for this tile is best-effort and may be reattributed as steal/production evidence arrives`);
       }
     }
   }
@@ -228,7 +274,7 @@ export function cleanLogName(name: string): string {
   return name.replace(/^player avatar\s*/i, "").trim();
 }
 
-const CANDIDATE_ROW = /\b(stole|robber|knight|blocked|rolled|got)\b/i;
+const CANDIDATE_ROW = /\b(stole|robber|knight|blocked|rolled|got|built a City)\b/i;
 export function isRobberCandidateRow(text: string): boolean {
   return CANDIDATE_ROW.test(text);
 }
