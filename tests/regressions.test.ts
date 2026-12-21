@@ -961,3 +961,50 @@ describe("Dec 21 build 20:35: 🎲 Sevens robber row", () => {
     expect(stats.players.map((p) => p.playerName)).toEqual(["Aldous"]);
   });
 });
+
+import { revalidateDeclineDecision } from "../src/features/trades/observer";
+
+describe("Dec 21 plan3786: false auto-block of affordable offer", () => {
+  const fp = tradeOfferFingerprint("Ithnan", { brick: 1 }, { grain: 1 });
+  const base = {
+    fingerprint: fp, currentFingerprint: fp,
+    offered: { brick: 1 }, requested: { grain: 1 },
+  };
+  it("grain 0 at parse -> grain 1 before click: no click", () => {
+    // Parse-time decision was reject (grain 0)…
+    expect(evaluateTrade({
+      id: fp, incoming: true, requested: { grain: 1 }, offered: { brick: 1 },
+      inventory: { grain: 0 }, confidence: "high", rejectButton: null,
+    }).shouldReject).toBe(true);
+    // …but click-time revalidation sees grain 1: abort.
+    expect(revalidateDeclineDecision({
+      ...base, inventory: { grain: 1 }, acceptAffordable: null,
+    })).toEqual({ action: "abort", reason: "now-affordable" });
+  });
+  it("offer changes before click: no click on offer B", () => {
+    const other = tradeOfferFingerprint("Ithnan", { brick: 1 }, { wool: 1 });
+    expect(revalidateDeclineDecision({
+      ...base, currentFingerprint: other, inventory: { grain: 0 }, acceptAffordable: false,
+    })).toEqual({ action: "abort", reason: "offer-changed" });
+  });
+  it("accept button bright overrides inventory read of 0: no click", () => {
+    expect(revalidateDeclineDecision({
+      ...base, inventory: { grain: 0 }, acceptAffordable: true,
+    })).toEqual({ action: "abort", reason: "accept-button-affordable" });
+  });
+  it("consistently unaffordable on both reads: click", () => {
+    for (let read = 0; read < 2; read++) {
+      expect(revalidateDeclineDecision({
+        ...base, inventory: { grain: 0 }, acceptAffordable: false,
+      })).toEqual({ action: "click", reason: "still-unaffordable" });
+    }
+  });
+  it("unknown inventory and unknown accept state: no click", () => {
+    expect(revalidateDeclineDecision({
+      ...base, inventory: null, acceptAffordable: null,
+    }).action).toBe("abort");
+    expect(revalidateDeclineDecision({
+      ...base, inventory: null, acceptAffordable: false,
+    }).action).toBe("click");
+  });
+});

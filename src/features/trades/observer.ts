@@ -104,6 +104,49 @@ export class OfferLifecycleTracker {
 
 export type DeclineVerification = "blocked-trading-log" | "dom-blocked-state" | "panel-closed" | "prompt-gone" | null;
 
+export interface DeclineRevalidation {
+  action: "click" | "abort";
+  reason: string;
+}
+
+/**
+ * Click-time revalidation of a decline decision (Dec 21 plan3786: an
+ * apparently affordable offer — Ithnan wants Brick for Grain, grain 1 in
+ * hand — was auto-blocked). The parse-time decision can go stale:
+ * inventory gained/spent during parse sleeps, a transient badge read of
+ * 0 during production re-render, or the offer changing underneath.
+ * Immediately before clicking, re-read offer + inventory + accept state
+ * and abort if anything now says affordable or a different offer.
+ * Accept-button bright (affordable) overrides an inventory read that
+ * says unaffordable — conflicting signals never click a block toggle.
+ */
+export function revalidateDeclineDecision(input: {
+  fingerprint: string;
+  currentFingerprint: string | null;
+  offered: ResourceMap;
+  requested: ResourceMap;
+  inventory: ResourceMap | null;
+  acceptAffordable: boolean | null;
+}): DeclineRevalidation {
+  if (input.currentFingerprint !== null && input.currentFingerprint !== input.fingerprint) {
+    return { action: "abort", reason: "offer-changed" };
+  }
+  if (input.acceptAffordable === true) {
+    return { action: "abort", reason: "accept-button-affordable" };
+  }
+  if (input.inventory) {
+    const now = evaluateTrade({
+      id: input.fingerprint, incoming: true, requested: input.requested,
+      offered: input.offered, inventory: input.inventory, confidence: "high",
+      rejectButton: null,
+    });
+    if (!now.shouldReject) return { action: "abort", reason: "now-affordable" };
+  } else if (input.acceptAffordable !== false) {
+    return { action: "abort", reason: "affordability-unknown" };
+  }
+  return { action: "click", reason: "still-unaffordable" };
+}
+
 /**
  * A decline is verified by a new "blocked trading with X" log row — the
  * panel legitimately stays open while the offer is open to others, so
@@ -133,6 +176,7 @@ export class TradeObserver {
   private busy = false;
   private lastUnparsedNotice = 0;
   private statusFingerprint: string | null = null;
+  private evaluatingNoticeShown = false;
 
   constructor(
     private readonly root: HTMLElement,
@@ -156,6 +200,7 @@ export class TradeObserver {
     }
     this.lifecycle.reset();
     this.statusFingerprint = null;
+    this.evaluatingNoticeShown = false;
     this.processedLegacy.clear();
   }
 
@@ -172,10 +217,14 @@ export class TradeObserver {
         this.statusFingerprint = fp;
         this.listener("Trade detected — evaluating offer…", false);
       }
-    } else if (offerPresent && this.statusFingerprint !== null) {
+    } else if (offerPresent && (this.statusFingerprint !== null || !this.evaluatingNoticeShown)) {
+      // Offer present but log row not parseable yet: show evaluating
+      // instead of leaving a bare "Answer Trade" header status.
       this.statusFingerprint = null;
+      this.evaluatingNoticeShown = true;
       this.listener("Trade detected — evaluating offer…", false);
-    } else if (!offerPresent && this.statusFingerprint !== null) {
+    } else if (!offerPresent && (this.statusFingerprint !== null || this.evaluatingNoticeShown)) {
+      this.evaluatingNoticeShown = false;
       // Offer closed (answered/expired/turn moved on, e.g. Roll Dice
       // prompt at own turn start): status must never describe a closed
       // offer (Dec 21 game7961 lagged once at turn start).
@@ -275,6 +324,7 @@ export class TradeObserver {
       const have = Object.entries(detail.requested)
         .map(([r, q]) => `${r}:${inventory?.[r] ?? 0}/${q}`).join(" ");
       this.statusFingerprint = fingerprint;
+      this.evaluatingNoticeShown = false;
       this.listener(`Trade parsed: gives ${fmt(detail.offered)} for ${fmt(detail.requested)}; you have ${have}.`, false);
 
       const decision = inventory
@@ -286,23 +336,6 @@ export class TradeObserver {
       const { shouldReject, reason } = decision;
       hexkitLog("TRADE", `decision: ${shouldReject ? "REJECT" : "leave open"}`, { fingerprint, reason });
 
-      // Revalidate immediately before acting: evaluation sleeps while
-      // parsing, and the offer can change underneath us (Dec 21 Gordon
-      // anomaly — a stale unaffordable decision clicked decline on the
-      // next, affordable offer). Abort on a positively different offer;
-      // the next scan handles the new one from clean state.
-      const latestRow = findLatestTradeLogRow(this.root);
-      const latest = latestRow ? parseWantsToGiveRow(latestRow) : null;
-      if (latest) {
-        const latestFingerprint = tradeOfferFingerprint(latest.offerer ?? null, latest.offered, latest.requested);
-        if (latestFingerprint !== fingerprint) {
-          hexkitLog("TRADE", "offer changed during evaluation; aborting stale decision", {
-            evaluated: fingerprint, current: latestFingerprint,
-          });
-          return;
-        }
-      }
-
       if (!shouldReject) {
         // Affordable: leave the offer open for the player.
         this.lifecycle.markHandled(fingerprint);
@@ -312,6 +345,47 @@ export class TradeObserver {
       if (!decline) {
         this.noticeUnparsed("decline button");
         return;
+      }
+      // Click-time revalidation, two consistent unaffordable reads
+      // ~400ms apart (plan3786 false block): re-read offer fingerprint,
+      // inventory and accept state immediately before clicking. A
+      // transient badge read of 0 during production re-render, grain
+      // gained since parse, or an offer change all abort the click.
+      hexkitLog("TRADE", "decline decision at parse time", {
+        fingerprint, inventory, acceptAffordable: affordable, requested: detail.requested,
+      });
+      for (let read = 1; read <= 2; read++) {
+        if (read === 2) await sleep(400);
+        const rowNow = findLatestTradeLogRow(this.root);
+        const latestNow = rowNow ? parseWantsToGiveRow(rowNow) : null;
+        const invNow = parseInventoryWithSource(document);
+        const acceptNow = isAcceptAffordable(
+          findByTooltip(this.root, "Accept Trade") ?? findAcceptButton(this.root));
+        const check = revalidateDeclineDecision({
+          fingerprint,
+          currentFingerprint: latestNow
+            ? tradeOfferFingerprint(latestNow.offerer ?? null, latestNow.offered, latestNow.requested)
+            : null,
+          offered: detail.offered, requested: detail.requested,
+          inventory: invNow?.inventory ?? null, acceptAffordable: acceptNow,
+        });
+        hexkitLog("TRADE", `decline revalidation read ${read}/2: ${check.action} (${check.reason})`, {
+          fingerprint, inventory: invNow?.inventory ?? null,
+          inventorySource: invNow?.source ?? null, acceptAffordable: acceptNow,
+        });
+        if (check.action === "abort") {
+          if (check.reason !== "offer-changed") {
+            // Same offer, now affordable/unknown: leave open, handled.
+            this.lifecycle.markHandled(fingerprint);
+            const haveNow = Object.entries(detail.requested)
+              .map(([r, q]) => `${r}:${invNow?.inventory?.[r] ?? 0}/${q}`).join(" ");
+            this.listener(
+              `Trade parsed: gives ${fmt(detail.offered)} for ${fmt(detail.requested)}; you have ${haveNow}. Left open.`,
+              false,
+            );
+          }
+          return;
+        }
       }
       const offerer = detail.offerer ?? null;
       const before = blockedTradingState(this.root, offerer);
@@ -336,7 +410,7 @@ export class TradeObserver {
       // and clicking a detached node silently does nothing.
       const freshDecline = findByTooltip(this.root, "Reject Trade") ??
         findDeclineButton(this.root) ?? findDeclineByGeometry(this.root) ?? decline;
-      const { signal, clicks } = await this.clickDecline(freshDecline, offerer, before, fingerprint);
+      const { signal, clicks } = await this.clickDecline(freshDecline, offerer, before, fingerprint, detail);
       this.lifecycle.markHandled(fingerprint);
       hexkitLog("TRADE", `decline clicks ${clicks}, verification: ${signal ?? "none"}`, { fingerprint, offerer });
       if (signal === "blocked-trading-log" || signal === "dom-blocked-state") {
@@ -373,6 +447,7 @@ export class TradeObserver {
     offerer: string | null,
     before: BlockedTradingState,
     fingerprint: string,
+    detail: { offered: ResourceMap; requested: ResourceMap },
   ): Promise<{ signal: DeclineVerification; clicks: number }> {
     const panel = findTradePanel(this.root);
     if (panel) {
@@ -406,12 +481,20 @@ export class TradeObserver {
     const latestFingerprint = latest
       ? tradeOfferFingerprint(latest.offerer ?? null, latest.offered, latest.requested)
       : null;
-    if (latestFingerprint !== null && latestFingerprint !== fingerprint) {
-      hexkitLog("TRADE", "offer changed before decline retry; aborting retry", {
-        evaluated: fingerprint, current: latestFingerprint,
-      });
-      return { signal: null, clicks: 1 };
-    }
+    // Retry also revalidates affordability: resources gained during the
+    // ~3.2s confirmation poll must not be blocked (plan3786).
+    const invRetry = parseInventoryWithSource(document);
+    const acceptRetry = isAcceptAffordable(
+      findByTooltip(this.root, "Accept Trade") ?? findAcceptButton(this.root));
+    const retryCheck = revalidateDeclineDecision({
+      fingerprint, currentFingerprint: latestFingerprint,
+      offered: detail.offered, requested: detail.requested,
+      inventory: invRetry?.inventory ?? null, acceptAffordable: acceptRetry,
+    });
+    hexkitLog("TRADE", `decline retry revalidation: ${retryCheck.action} (${retryCheck.reason})`, {
+      fingerprint, inventory: invRetry?.inventory ?? null, acceptAffordable: acceptRetry,
+    });
+    if (retryCheck.action === "abort") return { signal: null, clicks: 1 };
     if (!this.lifecycle.shouldRetryDecline(fingerprint, signal)) {
       hexkitLog("TRADE", "decline retry not permitted (cap/signal); stopping", { offerer });
       return { signal: null, clicks: this.lifecycle.declineClickCount(fingerprint) };
