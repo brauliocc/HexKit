@@ -1,5 +1,3 @@
-import type { TurnTimerEvent, TurnTimerEventType } from "./types";
-
 // Selectors for detecting turn changes in Colonist
 // These are based on common patterns in board game UIs
 const TURN_INDICATOR_SELECTORS = [
@@ -22,16 +20,6 @@ const TURN_INDICATOR_SELECTORS = [
   '[class*="progress" i][class*="turn" i]',
 ] as const;
 
-const DICE_ROLL_SELECTORS = [
-  // Dice roll button/area - when dice are rolled, turn typically ends
-  '[class*="diceRoll" i]',
-  '[class*="rollDice" i]',
-  '[class*="roll-dice" i]',
-  '[data-testid*="roll" i]',
-  'button[class*="dice" i]',
-  'button[class*="roll" i]',
-] as const;
-
 const PLAYER_NAME_SELECTORS = [
   // Elements that might contain player names in turn context
   '[class*="playerName" i]',
@@ -40,21 +28,20 @@ const PLAYER_NAME_SELECTORS = [
   '[class*="username" i]',
 ] as const;
 
-export type ParsedTurnEvent = {
-  playerName: string;
-  type: TurnTimerEventType;
-  fingerprint: string;
-  turnNumber: number;
-};
-
 /**
  * Attempts to find the current active player from the DOM
  * Returns the player name if found, null otherwise
  */
+function isHexKitElement(element: Element): boolean {
+  // HexKit's own UI uses classes like hk-turn-timer-tab / hk-current-turn-player
+  // which match the selectors below; never read turn state from ourselves.
+  return Boolean(element.closest("#hexkit-overlay-host"));
+}
+
 export function findActivePlayer(root: HTMLElement): string | null {
   // Try turn indicator selectors first
   for (const selector of TURN_INDICATOR_SELECTORS) {
-    const element = root.querySelector<HTMLElement>(selector);
+    const element = Array.from(root.querySelectorAll<HTMLElement>(selector)).find((el) => !isHexKitElement(el));
     if (element) {
       // Check if this element contains a player name
       const name = extractPlayerName(element);
@@ -75,6 +62,7 @@ export function findActivePlayer(root: HTMLElement): string | null {
     '[class*="player" i], [data-testid*="player" i]'
   ));
   for (const el of playerElements) {
+    if (isHexKitElement(el)) continue;
     const className = el.className.toLowerCase();
     if (
       className.includes("active") ||
@@ -137,81 +125,12 @@ function extractPlayerName(element: HTMLElement): string | null {
 }
 
 /**
- * Checks if a dice roll has occurred (turn end indicator)
- * This looks for recent dice roll elements or button state changes
+ * Setup phase = feed shows placements but no dice roll yet. Live bug: the
+ * two setup placements were merged into one 210s "turn" and setup counted
+ * toward turn totals. Pure helper for tests.
  */
-export function detectDiceRoll(root: HTMLElement): boolean {
-  // Look for dice roll button that was just clicked/activated
-  for (const selector of DICE_ROLL_SELECTORS) {
-    const button = root.querySelector<HTMLButtonElement>(selector);
-    if (button) {
-      // Check if button is disabled (already rolled) or has "rolled" state
-      if (button.disabled || button.getAttribute("aria-pressed") === "true") {
-        return true;
-      }
-      // Check for visual indicators
-      const className = button.className.toLowerCase();
-      if (className.includes("rolled") || className.includes("used") || className.includes("disabled")) {
-        return true;
-      }
-    }
-  }
-
-  // Also check event history/chat for recent dice roll messages
-  const historyElements = root.querySelectorAll('[data-index], [data-event-id], [role="listitem"]');
-  for (const el of Array.from(historyElements).slice(-5)) { // Check last 5 entries
-    const text = el.textContent?.toLowerCase() ?? "";
-    if (/\b(?:rolled|rolls)\b/i.test(text) && /\b\d+\b/.test(text)) {
-      // Found a recent dice roll message
-      return true;
-    }
-  }
-
-  return false;
-}
-
-/**
- * Parses turn events from DOM changes
- * This is called when the MutationObserver detects changes
- */
-export function parseTurnEvents(
-  root: HTMLElement,
-  previousActivePlayer: string | null,
-  currentTurnNumber: number
-): ParsedTurnEvent[] {
-  const events: ParsedTurnEvent[] = [];
-  const now = Date.now();
-
-  // Find current active player
-  const activePlayer = findActivePlayer(root);
-
-  // Detect turn start: active player changed
-  if (activePlayer && activePlayer !== previousActivePlayer) {
-    events.push({
-      playerName: activePlayer,
-      type: "start",
-      fingerprint: `turn-start:${activePlayer}:${currentTurnNumber}:${now}`,
-      turnNumber: currentTurnNumber,
-    });
-  }
-
-  // Detect turn end: dice rolled or active player cleared
-  const diceRolled = detectDiceRoll(root);
-  if (diceRolled && previousActivePlayer) {
-    events.push({
-      playerName: previousActivePlayer,
-      type: "end",
-      fingerprint: `turn-end:${previousActivePlayer}:${currentTurnNumber}:${now}`,
-      turnNumber: currentTurnNumber,
-    });
-  }
-
-  return events;
-}
-
-/**
- * Gets a stable fingerprint for a turn event to avoid duplicates
- */
-export function getTurnFingerprint(event: ParsedTurnEvent): string {
-  return event.fingerprint;
+export function isSetupPhaseText(text: string): boolean {
+  const placed = /placed (a |an |their )?(settlement|road|city)|initial placement|setup phase/i.test(text);
+  const rolled = /\brolled\b/i.test(text);
+  return placed && !rolled;
 }

@@ -1,4 +1,5 @@
 import type { TurnTimerEvent, TurnTimerStats, PlayerTurnStats } from "./types";
+import { canonicalPlayerKey, displayPlayerName, isPseudoPlayerName } from "../../shared/player-name";
 
 const MS_TO_SECONDS = 1000;
 
@@ -9,26 +10,34 @@ export function calculateTurnTimerStats(
   events: readonly TurnTimerEvent[],
   currentTurnStartTime: number | null,
   currentPlayer: string | null,
-  currentTurnNumber: number
+  currentTurnNumber: number,
+  currentTradeWaitMs = 0,
+  currentTradeOpen = false
 ): TurnTimerStats {
   const now = Date.now();
 
   // Group events by player
   const playerEvents = new Map<string, TurnTimerEvent[]>();
+  const displayNames = new Map<string, string>();
   for (const event of events) {
-    const list = playerEvents.get(event.playerName) ?? [];
+    if (isPseudoPlayerName(event.playerName)) continue;
+    const key = canonicalPlayerKey(event.playerName);
+    displayNames.set(key, displayPlayerName(event.playerName));
+    const list = playerEvents.get(key) ?? [];
     list.push(event);
-    playerEvents.set(event.playerName, list);
+    playerEvents.set(key, list);
   }
+  const currentKey = currentPlayer ? canonicalPlayerKey(currentPlayer) : null;
 
   // Calculate stats per player
   const players: PlayerTurnStats[] = [];
 
-  for (const [playerName, events] of playerEvents) {
+  for (const [playerKey, events] of playerEvents) {
+    const playerName = displayNames.get(playerKey) ?? playerKey;
     // Sort events by timestamp
     events.sort((a, b) => a.timestamp - b.timestamp);
 
-    const completedTurns: { start: number; end: number; duration: number }[] = [];
+    const completedTurns: { start: number; end: number; duration: number; active: number }[] = [];
     let currentTurnStart: number | null = null;
 
     for (const event of events) {
@@ -39,6 +48,7 @@ export function calculateTurnTimerStats(
           start: currentTurnStart,
           end: event.timestamp,
           duration: event.timestamp - currentTurnStart,
+          active: Math.max(0, event.timestamp - currentTurnStart - (event.tradeWaitMs ?? 0)),
         });
         currentTurnStart = null;
       }
@@ -47,16 +57,17 @@ export function calculateTurnTimerStats(
     // Handle current ongoing turn
     let currentTurnStartTime: number | null = null;
     let isCurrentTurn = false;
-    if (playerName === currentPlayer && currentTurnStartTime !== null) {
+    if (playerKey === currentKey && currentTurnStartTime !== null) {
       // This is handled at the stats level
-    } else if (playerName === currentPlayer && currentTurnStart !== null) {
+    } else if (playerKey === currentKey && currentTurnStart !== null) {
       // Player has a started turn but no end event yet
       currentTurnStartTime = currentTurnStart;
       isCurrentTurn = true;
     }
 
-    const durations = completedTurns.map((t) => t.duration);
-    const totalTimeMs = durations.reduce((sum, d) => sum + d, 0);
+    const durations = completedTurns.map((t) => t.active);
+    const totalTimeMs = completedTurns.reduce((sum, t) => sum + t.duration, 0);
+    const activeTimeMs = durations.reduce((sum, d) => sum + d, 0);
     const turnsTaken = durations.length;
 
     let minTimeMs = 0;
@@ -73,7 +84,9 @@ export function calculateTurnTimerStats(
       playerName,
       turnsTaken,
       totalTimeMs,
+      activeTimeMs,
       averageTimeMs,
+      averageActiveTimeMs: durations.length ? activeTimeMs / durations.length : 0,
       minTimeMs,
       maxTimeMs,
       currentTurnStartTime,
@@ -86,7 +99,7 @@ export function calculateTurnTimerStats(
 
   // Update current player's isCurrentTurn flag
   if (currentPlayer) {
-    const currentPlayerStats = players.find((p) => p.playerName === currentPlayer);
+    const currentPlayerStats = players.find((p) => canonicalPlayerKey(p.playerName) === currentKey);
     if (currentPlayerStats) {
       currentPlayerStats.isCurrentTurn = true;
       currentPlayerStats.currentTurnStartTime = currentTurnStartTime;
@@ -96,7 +109,7 @@ export function calculateTurnTimerStats(
   // Overall stats
   const allDurations = players.flatMap((p) => {
     // We need to reconstruct durations from playerEvents for accurate totals
-    const events = playerEvents.get(p.playerName) ?? [];
+    const events = playerEvents.get(canonicalPlayerKey(p.playerName)) ?? [];
     const durations: number[] = [];
     let turnStart: number | null = null;
     for (const event of events) {
@@ -119,9 +132,11 @@ export function calculateTurnTimerStats(
     totalTimeMs,
     averageTurnTimeMs,
     players,
-    currentPlayer,
+    currentPlayer: currentPlayer ? displayPlayerName(currentPlayer) : null,
     currentTurnStartTime,
     currentTurnNumber,
+    currentTradeWaitMs,
+    currentTradeOpen,
   };
 }
 

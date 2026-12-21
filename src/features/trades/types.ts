@@ -7,7 +7,7 @@ export type TradeOffer = {
   offered: ResourceMap;
   inventory: ResourceMap;
   confidence: "high" | "low";
-  rejectButton: HTMLButtonElement | null;
+  rejectButton: HTMLElement | null;
 };
 
 export type TradeDecision = {

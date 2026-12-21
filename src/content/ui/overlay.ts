@@ -1,7 +1,11 @@
+declare const __HEXKIT_BUILD__: string;
 import type { DiceStats, DiceStatus, PlayerLuck } from "../../features/dice/types";
+import { deviationRatio } from "../../features/dice/statistics";
+import type { PlayerRobberStats } from "../../features/robber/parser";
 import type { TurnTimerStats, PlayerTurnStats } from "../../features/turn-timer/types";
 import { formatDuration, formatDurationPrecise } from "../../features/turn-timer/statistics";
 import type { Settings } from "../../shared/settings";
+import { canonicalPlayerKey, displayPlayerName, isPseudoPlayerName } from "../../shared/player-name";
 
 export type SettingsPatchHandler = (patch: Partial<Settings>) => void | Promise<void>;
 export type OverlayActionHandler = () => void;
@@ -27,29 +31,20 @@ const COLONIST_CHAT_SELECTORS = {
   maximizedClass: "maximized",
 } as const;
 
-// Trade observer selectors - expanded to catch Colonist's trade UI
-const TRADE_OBSERVER_SELECTORS = [
-  '[class*="tradeContainer" i]',
-  '[class*="tradeOffer" i]',
-  '[class*="trade-offer" i]',
-  '[data-testid*="trade" i]',
-  '[class*="gameTradeOffers" i]',
-  '[class*="tradeDialog" i]',
-] as const;
-
 const FEATURE_LABELS: Array<{ key: keyof Settings; label: string; description: string }> = [
   { key: "diceTrackingEnabled", label: "Dice statistics", description: "Track visible game rolls and compare them with the 2d6 distribution." },
   { key: "playerLuckEnabled", label: "Player luck", description: "Show current player roll stats during game and final summary at game end." },
   { key: "fullscreenEnabled", label: "Fullscreen control", description: "Show a browser fullscreen control inside the page." },
-  { key: "overrideFullscreenButton", label: "Override fullscreen button", description: "Replace Colonist's fullscreen button with browser native fullscreen (bypasses member popup)." },
+  { key: "overrideFullscreenButton", label: "Override fullscreen button", description: "Replace Colonist's fullscreen button and F key with browser native fullscreen (bypasses member popup)." },
   { key: "autoRejectTrades", label: "Auto-reject trades", description: "Reject incoming trades only when the requested resources are unavailable." },
   { key: "autoRollDice", label: "Auto-roll dice", description: "Automatically roll the dice when it is your turn. Disabled by default." },
   { key: "compactMode", label: "Compact panel", description: "Use a smaller in-page panel footprint." },
   { key: "showObservedCounts", label: "Show observed counts", description: "Show how many times each sum has appeared across tracked rolls." },
   { key: "showExpectedCounts", label: "Show expected counts", description: "Show the expected number of appearances for the current roll total." },
   { key: "showDeviation", label: "Show deviation indicators", description: "Show above-normal, average, or below-normal status and the difference." },
-  { key: "integratedChatPanel", label: "Integrated chat panel", description: "Embed HexKit inside the Colonist chat panel (matches Colonist theme)." },
   { key: "turnTimerEnabled", label: "Turn timer", description: "Track how long each player takes per turn." },
+  { key: "robberTrackingEnabled", label: "Robber tracker", description: "Track steals, robber blocks and resources missed (from game log)." },
+  { key: "debugLogsEnabled", label: "Debug console logs", description: "Log [HexKit] diagnostics to the browser console. On by default while live tracking is being verified; turn off to silence." },
 ];
 
 export class HexKitOverlay {
@@ -74,11 +69,11 @@ export class HexKitOverlay {
   private readonly fullscreenButton: HTMLButtonElement;
   private readonly toggleButton: HTMLButtonElement;
   private readonly settingsButton: HTMLButtonElement;
-  private readonly closeSettingsButton: HTMLButtonElement;
   private readonly minimizeButton: HTMLButtonElement;
   private readonly resetPositionButton: HTMLButtonElement;
   private readonly featureInputs = new Map<keyof Settings, HTMLInputElement>();
   private latestStats: DiceStats | null = null;
+  private finalized = false;
   private diceViewMode: DiceViewMode = "table";
   private expanded = false;
   private settingsOpen = false;
@@ -124,7 +119,6 @@ export class HexKitOverlay {
     this.fullscreenButton = this.shadow.querySelector<HTMLButtonElement>(".fullscreen-button")!;
     this.toggleButton = this.shadow.querySelector<HTMLButtonElement>(".toggle-button")!;
     this.settingsButton = this.shadow.querySelector<HTMLButtonElement>(".settings-button")!;
-    this.closeSettingsButton = this.shadow.querySelector<HTMLButtonElement>(".close-settings")!;
     this.minimizeButton = this.shadow.querySelector<HTMLButtonElement>(".minimize-button")!;
     this.resetPositionButton = this.shadow.querySelector<HTMLButtonElement>(".reset-position-button")!;
 
@@ -137,8 +131,18 @@ export class HexKitOverlay {
     });
 
     this.toggleButton.addEventListener("click", () => this.toggleExpanded());
-    this.settingsButton.addEventListener("click", () => this.toggleSettings());
-    this.closeSettingsButton.addEventListener("click", () => this.closeSettings());
+    this.settingsButton.addEventListener("click", () => {
+      if (this.currentTab === "settings" && !this.panel.classList.contains("minimized") && this.expanded) {
+        void this.onSettingsPatch({ panelMinimized: true });
+        return;
+      }
+      // Force open even when minimized: clear minimized state + persist.
+      this.expanded = true;
+      this.panel.hidden = false;
+      this.panel.classList.remove("minimized");
+      this.selectTab("settings", false);
+      void this.onSettingsPatch({ panelMinimized: false, panelTab: "settings" });
+    });
     this.shadow.querySelector<HTMLButtonElement>(".reset-button")!.addEventListener("click", () => this.onReset());
     this.shadow.querySelector<HTMLButtonElement>(".finalize-button")!.addEventListener("click", () => this.onFinalize());
     this.fullscreenButton.addEventListener("click", () => this.onFullscreen());
@@ -151,7 +155,64 @@ export class HexKitOverlay {
     document.addEventListener("mousemove", this.onDragMove.bind(this));
     document.addEventListener("mouseup", this.onDragEnd.bind(this));
 
+    this.setupTabs();
     this.update(settings);
+  }
+
+  private tabCards = new Map<string, HTMLElement[]>();
+  private knownPlayers = new Set<string>();
+  private currentTab = "dice";
+  private tabButtons = new Map<string, HTMLButtonElement>();
+
+  private setupTabs(): void {
+    const summary = this.shadow.querySelector(".summary-card");
+    const bar = document.createElement("div");
+    bar.className = "tab-bar";
+    bar.setAttribute("role", "tablist");
+    const defs: Array<[string, string, string[]]> = [
+      ["dice", "Dice", [".dice-card"]],
+      ["players", "Players", [".current-luck-container"]],
+      ["timer", "Timer", [".turn-timer-card"]],
+      ["robber", "Robber", [".robber-card"]],
+      ["settings", "Settings", [".settings-panel"]],
+    ];
+    for (const [key, label, selectors] of defs) {
+      const btn = document.createElement("button");
+      btn.type = "button"; btn.className = "tab-button"; btn.textContent = label;
+      btn.setAttribute("role", "tab"); btn.dataset.tab = key;
+      btn.addEventListener("click", () => this.selectTab(key, true));
+      btn.addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+        const keys = defs.map((d) => d[0]).filter((k) => !this.tabButtons.get(k)?.hidden);
+        const next = keys[(keys.indexOf(key) + (e.key === "ArrowRight" ? 1 : keys.length - 1)) % keys.length];
+        this.selectTab(next, true); this.tabButtons.get(next)?.focus();
+      });
+      bar.append(btn);
+      this.tabButtons.set(key, btn);
+      this.tabCards.set(key, selectors.map((sel) => this.shadow.querySelector<HTMLElement>(sel)).filter((el): el is HTMLElement => Boolean(el)));
+    }
+    summary?.after(bar);
+  }
+
+  private selectTab(tab: string, persist: boolean): void {
+    const enabled: Record<string, boolean> = {
+      dice: this.settings.diceTrackingEnabled,
+      players: this.settings.playerLuckEnabled,
+      timer: this.settings.turnTimerEnabled,
+      robber: this.settings.robberTrackingEnabled,
+      settings: true,
+    };
+    if (!enabled[tab]) tab = "settings";
+    this.currentTab = tab;
+    for (const [key, cards] of this.tabCards) {
+      const active = key === tab;
+      for (const card of cards) card.hidden = !active || !enabled[key];
+      const btn = this.tabButtons.get(key);
+      if (btn) { btn.hidden = !enabled[key]; btn.setAttribute("aria-selected", String(active)); btn.classList.toggle("tab-active", active); }
+    }
+    this.settingsOpen = tab === "settings";
+    this.panel.scrollTop = 0;
+    if (persist && this.settings.panelTab !== tab) void this.onSettingsPatch({ panelTab: tab });
   }
 
   mount(): void {
@@ -169,8 +230,10 @@ export class HexKitOverlay {
   private applySavedPosition(): void {
     const { panelX, panelY } = this.settings;
     if (panelX >= 0 && panelY >= 0) {
-      this.panel.style.left = `${panelX}px`;
-      this.panel.style.top = `${panelY}px`;
+      const maxX = Math.max(0, window.innerWidth - 320);
+      const maxY = Math.max(0, window.innerHeight - 120);
+      this.panel.style.left = `${Math.min(panelX, maxX)}px`;
+      this.panel.style.top = `${Math.min(panelY, maxY)}px`;
       this.panel.style.right = "auto";
       this.panel.style.bottom = "auto";
       this.panel.style.position = "fixed";
@@ -235,7 +298,8 @@ export class HexKitOverlay {
     // Constrain to viewport
     const panelRect = this.panel.getBoundingClientRect();
     const maxX = window.innerWidth - panelRect.width;
-    const maxY = window.innerHeight - panelRect.height;
+    const maxY = Math.max(0, window.innerHeight - Math.min(panelRect.height, window.innerHeight - 32));
+    this.panel.style.maxHeight = `calc(100dvh - ${Math.max(0, Math.min(newY, maxY)) + 16}px)`;
 
     const constrainedX = Math.max(0, Math.min(newX, maxX));
     const constrainedY = Math.max(0, Math.min(newY, maxY));
@@ -261,12 +325,22 @@ export class HexKitOverlay {
 
     this.settings = settings;
     this.root.toggleAttribute("data-panel-disabled", !settings.panelEnabled);
+    if (!settings.panelEnabled) {
+      this.expanded = false;
+      this.panel.hidden = true;
+      this.toggleButton.setAttribute("aria-expanded", "false");
+    }
     this.root.classList.toggle("compact", settings.compactMode);
-    this.playerLuckCard.hidden = !settings.playerLuckEnabled;
-    this.currentLuckContainer.hidden = !settings.playerLuckEnabled;
+    // Exactly one luck card at a time: live during the game, end-game after
+    // finalize. update() used to unhide both on every settings change.
+    this.playerLuckCard.hidden = true;
+    this.currentLuckContainer.hidden = !settings.playerLuckEnabled || this.currentTab !== "players";
     this.turnTimerCard.hidden = !settings.turnTimerEnabled;
+    const diceCard = this.shadow.querySelector<HTMLElement>(".dice-card");
+    if (diceCard) diceCard.hidden = !settings.diceTrackingEnabled;
     this.fullscreenButton.hidden = !settings.fullscreenEnabled;
     this.diceLegend.hidden = !settings.showDeviation;
+    this.selectTab(settings.panelTab || "dice", false);
 
     for (const [key, input] of this.featureInputs) {
       // featureInputs only contains boolean settings (checkboxes)
@@ -347,7 +421,6 @@ export class HexKitOverlay {
       };
       // Use capture phase to intercept before Colonist's handler
       this.colonistFullscreenButton.addEventListener("click", this.colonistFullscreenHandler, true);
-      console.debug("[HexKit] Overrode Colonist fullscreen button click handler (capture phase)");
     } else {
       // Watch for it to appear
       if (!this.colonistFullscreenObserver) {
@@ -359,13 +432,39 @@ export class HexKitOverlay {
     }
   }
 
+  setSummaryState(state: string): void {
+    const el = this.shadow.querySelector<HTMLElement>(".summary-state");
+    if (el && el.textContent !== state) {
+      el.textContent = state;
+      this.status.textContent = "";
+    }
+  }
+
   setStatus(message: string): void {
     this.status.textContent = message;
+    const state = this.shadow.querySelector<HTMLElement>(".summary-state");
+    if (state) {
+      state.textContent = /tracking dice/i.test(message) ? "In game — tracking"
+        : /waiting for a game/i.test(message) ? "Waiting for a game"
+        : /finalized|game ended/i.test(message) ? "Game finalized"
+        : /reset/i.test(message) ? "Data reset"
+        : state.textContent;
+    }
   }
 
   setDiceStats(stats: DiceStats): void {
     this.latestStats = stats;
     this.renderDiceStats(stats);
+    this.updateRobberSummary();
+  }
+
+  /** Sevens are a summary count under the Robber heading, not a player row. */
+  private updateRobberSummary(): void {
+    const summary = this.shadow.querySelector<HTMLParagraphElement>(".robber-tile-summary");
+    if (!summary) return;
+    const sevens = this.latestStats?.sums.find((s) => s.total === 7)?.observed ?? 0;
+    summary.textContent =
+      `Sevens rolled: ${sevens}. Blocked/Missed inferred from production history (log has no adjacency).`;
   }
 
   private renderDiceStats(stats: DiceStats): void {
@@ -375,19 +474,20 @@ export class HexKitOverlay {
     this.diceViewButton.title = "Cycle dice view: table, bars, numbers, or bell curve";
     this.diceExplanation.textContent = explanationText(showObservedCounts, showExpectedCounts, showDeviation);
 
+    const inner = this.diceView.querySelector<HTMLElement>(".hk-dice-view-inner") ?? this.diceView;
     if (!showObservedCounts && !showExpectedCounts && !showDeviation) {
-      this.diceView.innerHTML = '<p class="empty-cell">Dice detail fields are hidden in settings.</p>';
+      inner.innerHTML = '<p class="empty-cell">Dice detail fields are hidden in settings.</p>';
       return;
     }
 
     if (this.diceViewMode === "bars") {
-      this.diceView.innerHTML = renderBarView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+      inner.innerHTML = renderBarView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
     } else if (this.diceViewMode === "numbers") {
-      this.diceView.innerHTML = renderNumberView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+      inner.innerHTML = renderNumberView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
     } else if (this.diceViewMode === "bell") {
-      this.diceView.innerHTML = renderBellCurveView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+      inner.innerHTML = renderBellCurveView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
     } else {
-      this.diceView.innerHTML = renderTableView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
+      inner.innerHTML = renderTableView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
     }
   }
 
@@ -402,8 +502,10 @@ export class HexKitOverlay {
   }
 
   setPlayerLuck(players: PlayerLuck[], finalized = true): void {
+    for (const p of players) if (!isPseudoPlayerName(p.playerName)) this.knownPlayers.add(p.playerName);
+    this.finalized = finalized;
     // End-game luck card (finalized)
-    this.playerLuckCard.hidden = !finalized || !this.settings.playerLuckEnabled;
+    this.playerLuckCard.hidden = true; // merged into single Luck view below
     this.playersTable.innerHTML = players.length === 0
       ? `<tr><td class="empty-cell" colspan="4">No player-attributed rolls yet.</td></tr>`
       : players.map((player) => `
@@ -414,20 +516,24 @@ export class HexKitOverlay {
             <strong>${player.total} / ${player.expectedTotal}</strong>
             <small class="luck-detail">avg ${player.average.toFixed(1)} · Δ ${formatSigned(player.deviation)} · z ${formatScore(player.zScore)}</small>
           </td>
-          <td><span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "N/A" : statusLabel(player.status)}</span></td>
+          <td><span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "too few rolls" : statusLabel(player.status)}</span></td>
         </tr>
       `).join("");
 
-    // Current luck container (shows during game)
-    this.currentLuckContainer.hidden = finalized || !this.settings.playerLuckEnabled;
-    this.currentLuckContainer.innerHTML = players.length === 0
+    // Current luck container (shows during game). Render into the body
+    // element so the card heading is not wiped out.
+    this.currentLuckContainer.hidden = !this.settings.playerLuckEnabled || this.currentTab !== "players";
+    const luckHeading = this.currentLuckContainer.querySelector("strong");
+    if (luckHeading) luckHeading.textContent = finalized ? "Final luck" : "Luck";
+    const currentLuckBody = this.currentLuckContainer.querySelector<HTMLElement>(".current-luck-body") ?? this.currentLuckContainer;
+    currentLuckBody.innerHTML = players.length === 0
       ? `<div class="empty-cell">No player-attributed rolls yet.</div>`
       : players.map((player) => `
         <div class="luck-row">
           <strong>${escapeText(player.playerName)}</strong>
           <span>${player.rolls} rolls</span>
           <span class="luck-detail">avg ${player.average.toFixed(1)} · Δ ${formatSigned(player.deviation)} · z ${formatScore(player.zScore)}</span>
-          <span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "N/A" : statusLabel(player.status)}</span>
+          <span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "too few rolls" : statusLabel(player.status)}</span>
         </div>
       `).join("");
   }
@@ -437,7 +543,8 @@ export class HexKitOverlay {
       this.turnTimerCard.hidden = true;
       return;
     }
-    this.turnTimerCard.hidden = false;
+    for (const p of stats.players) if (!isPseudoPlayerName(p.playerName)) this.knownPlayers.add(p.playerName);
+    this.turnTimerCard.hidden = this.currentTab !== "timer";
 
     // Current turn display
     if (stats.currentPlayer && stats.currentTurnStartTime) {
@@ -448,7 +555,7 @@ export class HexKitOverlay {
         <div class="current-turn-active">
           <span class="current-turn-label">Current turn:</span>
           <strong class="current-turn-player">${escapeText(stats.currentPlayer)}</strong>
-          <span class="current-turn-time">${minutes > 0 ? `${minutes}m ` : ""}${seconds}s</span>
+          <span class="current-turn-time">${minutes > 0 ? `${minutes}m ` : ""}${seconds}s total · ${formatDuration(Math.max(0, elapsed - stats.currentTradeWaitMs))} active${stats.currentTradeOpen ? " (trade open)" : ""}</span>
           <span class="current-turn-number">(Turn #${stats.currentTurnNumber})</span>
         </div>
       `;
@@ -466,9 +573,9 @@ export class HexKitOverlay {
       : stats.players.map((player) => {
           const isCurrent = player.isCurrentTurn;
           const rowClass = isCurrent ? "current-turn-row" : "";
-          const avgTime = player.turnsTaken > 0 ? formatDurationPrecise(player.averageTimeMs) : "—";
+          const avgTime = player.turnsTaken > 0 ? formatDurationPrecise(player.averageActiveTimeMs) : "—";
           const totalTime = formatDuration(player.totalTimeMs);
-          const minTime = player.turnsTaken > 0 ? formatDurationPrecise(player.minTimeMs) : "—";
+          const activeTime = formatDuration(player.activeTimeMs);
           const maxTime = player.turnsTaken > 0 ? formatDurationPrecise(player.maxTimeMs) : "—";
           return `
             <tr class="${rowClass}">
@@ -476,11 +583,46 @@ export class HexKitOverlay {
               <td>${player.turnsTaken}</td>
               <td>${avgTime}</td>
               <td>${totalTime}</td>
-              <td>${minTime}</td>
+              <td>${activeTime}</td>
               <td>${maxTime}</td>
             </tr>
           `;
         }).join("");
+  }
+
+  setRobberStats(players: PlayerRobberStats[]): void {
+    const card = this.shadow.querySelector<HTMLDivElement>(".robber-card");
+    const body = this.shadow.querySelector<HTMLTableSectionElement>(".robber-table-body");
+    if (!card || !body) return;
+    card.hidden = !this.settings.robberTrackingEnabled || this.currentTab !== "robber";
+    // Defensive merge: canonical identity (bot Capon == Capon) even if a
+    // caller hands us pre-split rows.
+    const merged = new Map<string, PlayerRobberStats>();
+    for (const p of players) {
+      // Pseudo-rows never render as players ("Sevens 0/0", "🎲 Sevens").
+      if (isPseudoPlayerName(p.playerName)) continue;
+      const key = canonicalPlayerKey(p.playerName);
+      const existing = merged.get(key);
+      if (!existing) merged.set(key, { ...p, playerName: displayPlayerName(p.playerName) });
+      else {
+        existing.blocks += p.blocks;
+        existing.stolenCards += p.stolenCards;
+        existing.stolenFromTimes += p.stolenFromTimes;
+        existing.resourcesMissed += p.resourcesMissed;
+      }
+    }
+    for (const name of this.knownPlayers) {
+      if (isPseudoPlayerName(name)) continue;
+      const key = canonicalPlayerKey(name);
+      if (!merged.has(key)) {
+        merged.set(key, { playerName: displayPlayerName(name), stolenFromTimes: 0, stolenCards: 0, stealsMade: 0, robberMoves: 0, knightsUsed: 0, blocks: 0, resourcesMissed: 0, missedByResource: {} });
+      }
+    }
+    const real = [...merged.values()].sort((a, b) => a.playerName.localeCompare(b.playerName));
+    body.innerHTML = real.length === 0
+      ? `<tr><td class="empty-cell" colspan="4">No robber events recorded yet.</td></tr>`
+      : real.map((p) => `<tr><th scope="row">${escapeText(p.playerName)}</th><td>${p.blocks}</td><td>${p.stolenCards}</td><td>${p.resourcesMissed}</td></tr>`).join("");
+    this.updateRobberSummary();
   }
 
   setFullscreenState(active: boolean): void {
@@ -501,8 +643,17 @@ export class HexKitOverlay {
   }
 
   private toggleExpanded(): void {
+    if (!this.settings.panelEnabled) {
+      // The HK button is the way back: re-enable and open the panel instead
+      // of leaving the user trapped with only the options page.
+      this.expanded = true;
+      this.panel.hidden = false;
+      this.toggleButton.setAttribute("aria-expanded", "true");
+      void this.onSettingsPatch({ panelEnabled: true });
+      return;
+    }
     this.expanded = !this.expanded;
-    this.panel.hidden = !this.expanded || !this.settings.panelEnabled;
+    this.panel.hidden = !this.expanded;
     this.toggleButton.setAttribute("aria-expanded", String(this.expanded));
   }
 
@@ -548,8 +699,8 @@ export class HexKitOverlay {
           </header>
           <div class="summary-card">
             <span class="summary-label">Current game</span>
-            <strong>Getting ready</strong>
-            <p class="status">The in-page toolkit is ready. Dice event discovery comes next.</p>
+            <strong class="summary-state">Waiting for a game</strong>
+            <p class="status">HexKit is ready. Dice tracking starts when a game feed appears.</p>
           </div>
           <div class="dice-card">
             <div class="dice-card-heading">
@@ -562,7 +713,7 @@ export class HexKitOverlay {
                 <button class="view-button dice-view-button" type="button">View: table</button>
               </div>
             </div>
-            <p class="dice-explanation">Now = observed count across all tracked players. Expected = total tracked rolls × the standard 2d6 chance for that sum.</p>
+            <p class="dice-explanation">Now = observed count. Expected = rolls × 2d6 chance. Ratio in ( ) = observed % ÷ expected % (1.00 = exactly as expected).</p>
             <div class="dice-view">
               <div class="table-wrap"><table><thead><tr><th scope="col">Sum</th><th scope="col">Now</th><th scope="col">Expected</th><th scope="col">Chance</th><th scope="col">Δ / status</th></tr></thead><tbody><tr><td class="empty-cell" colspan="5">Waiting for a visible dice event.</td></tr></tbody></table></div>
             </div>
@@ -584,7 +735,7 @@ export class HexKitOverlay {
           <div class="current-luck-container" hidden>
             <div class="dice-card-heading">
               <div>
-                <span class="summary-label">Current luck</span>
+                <span class="summary-label">Luck (vs expected avg 7.0)</span>
                 <strong>Live player stats</strong>
               </div>
             </div>
@@ -599,13 +750,24 @@ export class HexKitOverlay {
                 <strong class="current-turn-display">No active turn</strong>
               </div>
             </div>
-            <p class="dice-explanation">Time tracked from turn start to dice roll. Current turn updates live.</p>
+            <p class="dice-explanation">Time tracked per turn, from turn start until the next player. Current turn updates live.</p>
             <div class="table-wrap">
               <table>
-                <thead><tr><th scope="col">Player</th><th scope="col">Turns</th><th scope="col">Avg time</th><th scope="col">Total time</th><th scope="col">Min</th><th scope="col">Max</th></tr></thead>
+                <thead><tr><th scope="col">Player</th><th scope="col">Turns</th><th scope="col" title="Average active time (excl. open-trade wait)">Avg*</th><th scope="col">Total</th><th scope="col" title="Excluding open-trade wait">Active</th><th scope="col" title="Longest active turn">Max*</th></tr></thead>
                 <tbody class="turn-timer-table-body"></tbody>
               </table>
             </div>
+          </div>
+          <div class="robber-card" hidden>
+            <div class="dice-card-heading"><div>
+              <span class="summary-label">Robber tracker</span>
+              <strong>Steals &amp; blocks</strong>
+            </div></div>
+            <div class="table-wrap"><table>
+              <thead><tr><th scope="col">Player</th><th scope="col" title="Times robber placed on their tile (inferred adjacency)">Blocked</th><th scope="col" title="Cards stolen from them">Stolen</th><th scope="col" title="Cards missed while blocked (inferred)">Missed</th></tr></thead>
+              <tbody class="robber-table-body"></tbody>
+            </table></div>
+            <p class="robber-tile-summary dice-explanation"></p>
           </div>
           <div class="panel-actions">
             <button class="secondary-button fullscreen-button" type="button" aria-pressed="false">Fullscreen</button>
@@ -618,7 +780,6 @@ export class HexKitOverlay {
                 <p class="eyebrow">SETTINGS</p>
                 <h2>HexKit controls</h2>
               </div>
-              <button class="close-settings" type="button" aria-label="Close settings">×</button>
             </div>
             <label class="setting-row main-setting">
               <input type="checkbox" data-setting="panelEnabled" />
@@ -630,6 +791,7 @@ export class HexKitOverlay {
               <span><strong>Reset panel position</strong><small>Reset the panel to its default position (top-right).</small></span>
             </label>
             <p class="settings-note">Changes save automatically in this browser profile.</p>
+            <p class="build-stamp">HexKit build ${typeof __HEXKIT_BUILD__ !== "undefined" ? __HEXKIT_BUILD__ : "dev"}</p>
           </div>
         </section>
       </div>
@@ -637,1394 +799,6 @@ export class HexKitOverlay {
   }
 }
 
-export class IntegratedChatPanel {
-  private readonly host: HTMLDivElement;
-  private readonly viewTabs: HTMLDivElement;
-  private readonly chatTab: HTMLButtonElement;
-  private readonly diceTab: HTMLButtonElement;
-  private readonly turnTimerTab: HTMLButtonElement;
-  private readonly chatView: HTMLDivElement;
-  private readonly diceView: HTMLDivElement;
-  private readonly turnTimerView: HTMLDivElement;
-  private readonly diceViewButton: HTMLButtonElement;
-  private readonly diceExplanation: HTMLParagraphElement;
-  private readonly playerLuckContainer: HTMLDivElement;
-  private readonly currentLuckContainer: HTMLDivElement;
-  private readonly turnTimerContainer: HTMLDivElement;
-  private readonly currentTurnDisplay: HTMLDivElement;
-  private readonly turnTimerTable: HTMLTableSectionElement;
-  private readonly status: HTMLParagraphElement;
-  private readonly chatMessagesContainer: HTMLDivElement;
-  private latestStats: DiceStats | null = null;
-  private diceViewMode: DiceViewMode = "bell"; // Default to bell curve
-  private currentView: "chat" | "dice" | "turn-timer" = "chat";
-  private chatContainer: HTMLElement | null = null;
-  private virtualContainer: HTMLElement | null = null;
-  private virtualScroller: HTMLElement | null = null;
-  private chatBottomContainer: HTMLElement | null = null;
-  private originalVirtualContainerDisplay: string = "";
-  private originalChatBottomDisplay: string = "";
-  private chatSyncObserver: MutationObserver | null = null;
-  private minimized: boolean = false;
-  private chatMinimizeObserver: MutationObserver | null = null;
-  private chatDiscoveryTimer: number | null = null;
-  private isMounted: boolean = false;
-  private syncTimer: number | null = null;
-
-  constructor(
-    private settings: Settings,
-    private readonly onSettingsPatch: SettingsPatchHandler,
-    private readonly onReset: OverlayActionHandler = () => undefined,
-    private readonly onFinalize: OverlayActionHandler = () => undefined,
-    private readonly onFullscreen: OverlayActionHandler = () => undefined,
-  ) {
-    this.host = document.createElement("div");
-    this.host.id = "hexkit-integrated-host";
-    this.host.setAttribute("aria-label", "HexKit for Colonist (Integrated)");
-    this.host.innerHTML = this.template();
-
-    this.viewTabs = this.host.querySelector<HTMLDivElement>(".hk-view-tabs")!;
-    this.chatTab = this.host.querySelector<HTMLButtonElement>(".hk-chat-tab")!;
-    this.diceTab = this.host.querySelector<HTMLButtonElement>(".hk-dice-tab")!;
-    this.turnTimerTab = this.host.querySelector<HTMLButtonElement>(".hk-turn-timer-tab")!;
-    this.chatView = this.host.querySelector<HTMLDivElement>(".hk-chat-view")!;
-    this.diceView = this.host.querySelector<HTMLDivElement>(".hk-dice-view")!;
-    this.turnTimerView = this.host.querySelector<HTMLDivElement>(".hk-turn-timer-view")!;
-    this.diceViewButton = this.host.querySelector<HTMLButtonElement>(".hk-dice-view-button")!;
-    this.diceExplanation = this.host.querySelector<HTMLParagraphElement>(".hk-dice-explanation")!;
-    this.playerLuckContainer = this.host.querySelector<HTMLDivElement>(".hk-player-luck")!;
-    this.currentLuckContainer = this.host.querySelector<HTMLDivElement>(".hk-current-luck")!;
-    this.turnTimerContainer = this.host.querySelector<HTMLDivElement>(".hk-turn-timer-container")!;
-    this.currentTurnDisplay = this.host.querySelector<HTMLDivElement>(".hk-current-turn-display")!;
-    this.turnTimerTable = this.host.querySelector<HTMLTableSectionElement>(".hk-turn-timer-table-body")!;
-    this.status = this.host.querySelector<HTMLParagraphElement>(".hk-status")!;
-    this.chatMessagesContainer = this.host.querySelector<HTMLDivElement>(".hk-chat-messages")!;
-
-    this.chatTab.addEventListener("click", () => this.switchView("chat"));
-    this.diceTab.addEventListener("click", () => this.switchView("dice"));
-    this.turnTimerTab.addEventListener("click", () => this.switchView("turn-timer"));
-    this.diceViewButton.addEventListener("click", () => this.cycleDiceView());
-    this.host.querySelector<HTMLButtonElement>(".hk-reset")!.addEventListener("click", () => this.onReset());
-    this.host.querySelector<HTMLButtonElement>(".hk-finalize")!.addEventListener("click", () => this.onFinalize());
-
-    this.findChatContainer();
-    this.update(settings);
-    this.switchView("chat"); // Start with chat view
-
-    // Auto-mount if setting is enabled and chat container found
-    if (this.settings.integratedChatPanel) {
-      if (this.chatContainer && this.virtualContainer && this.chatBottomContainer) {
-        this.mount();
-      } else {
-        // Schedule discovery if chat container not found yet
-        this.scheduleChatDiscovery();
-      }
-    }
-  }
-
-  private findChatContainer(): boolean {
-    // Find the chat container (outer wrapper with class containing "chatContainer")
-    for (const selector of COLONIST_CHAT_SELECTORS.container) {
-      this.chatContainer = document.querySelector<HTMLElement>(selector);
-      if (this.chatContainer) break;
-    }
-
-    if (this.chatContainer) {
-      // Find the virtual container (parent of virtualScroller)
-      for (const selector of COLONIST_CHAT_SELECTORS.virtualContainer) {
-        this.virtualContainer = this.chatContainer.querySelector<HTMLElement>(selector);
-        if (this.virtualContainer) break;
-      }
-
-      // Find the virtual scroller - try within virtualContainer first, then within chatContainer
-      for (const selector of COLONIST_CHAT_SELECTORS.virtualScroller) {
-        this.virtualScroller = this.virtualContainer?.querySelector<HTMLElement>(selector) ?? this.chatContainer.querySelector<HTMLElement>(selector);
-        if (this.virtualScroller) break;
-      }
-
-      // Find the chat bottom container (input form + minimize button)
-      for (const selector of COLONIST_CHAT_SELECTORS.chatBottomContainer) {
-        this.chatBottomContainer = this.chatContainer.querySelector<HTMLElement>(selector);
-        if (this.chatBottomContainer) break;
-      }
-
-      // Watch for chat minimize/maximize
-      this.watchChatMinimize();
-
-      console.debug("[HexKit] Found chat container", this.chatContainer);
-      console.debug("[HexKit] Virtual container:", this.virtualContainer);
-      console.debug("[HexKit] Virtual scroller:", this.virtualScroller);
-      console.debug("[HexKit] Chat bottom container:", this.chatBottomContainer);
-      return true;
-    }
-
-    console.debug("[HexKit] Chat container not found yet");
-    return false;
-  }
-
-  private scheduleChatDiscovery(): void {
-    if (this.chatDiscoveryTimer !== null) return;
-    this.chatDiscoveryTimer = window.setTimeout(() => {
-      this.chatDiscoveryTimer = null;
-      const found = this.findChatContainer();
-      if (found && !this.isMounted && this.settings.integratedChatPanel) {
-        this.mount();
-      }
-    }, 500);
-  }
-
-  private watchChatMinimize(): void {
-    if (this.chatMinimizeObserver) {
-      this.chatMinimizeObserver.disconnect();
-    }
-    if (!this.chatContainer) return;
-
-    this.chatMinimizeObserver = new MutationObserver(() => {
-      if (!this.chatContainer) return;
-      const isMinimized = !this.chatContainer.classList.contains(COLONIST_CHAT_SELECTORS.maximizedClass);
-
-      if (isMinimized && !this.minimized) {
-        // Chat was minimized - hide our panel but keep it mounted
-        this.minimized = true;
-        this.host.style.display = "none";
-        console.debug("[HexKit] Chat minimized, hiding integrated panel");
-      } else if (!isMinimized && this.minimized) {
-        // Chat was maximized - show our panel again
-        this.minimized = false;
-        if (this.settings.integratedChatPanel) {
-          this.host.style.display = "flex";
-        }
-        console.debug("[HexKit] Chat maximized, showing integrated panel");
-      }
-    });
-
-    this.chatMinimizeObserver.observe(this.chatContainer, {
-      attributes: true,
-      attributeFilter: ["class"]
-    });
-  }
-
-  private ensureChatContainerFound(): void {
-    if (!this.chatContainer || !this.virtualScroller) {
-      this.findChatContainer();
-    }
-  }
-
-  mount(): void {
-    if (this.host.isConnected) return;
-    this.ensureChatContainerFound();
-
-    if (this.chatContainer && this.virtualContainer && this.chatBottomContainer) {
-      // Save original display styles
-      this.originalVirtualContainerDisplay = this.virtualContainer.style.display || "";
-      this.originalChatBottomDisplay = this.chatBottomContainer.style.display || "";
-
-      // FIRST: Sync existing chat messages from virtualScroller BEFORE hiding it
-      this.syncChatMessages();
-
-      // THEN: Hide Colonist's original chat UI (virtual container and bottom input)
-      this.virtualContainer.style.display = "none";
-      this.chatBottomContainer.style.display = "none";
-
-      // Mount our panel in the chat container
-      this.chatContainer.appendChild(this.host);
-      this.isMounted = true;
-      console.debug("[HexKit] Integrated panel mounted in chat container");
-
-      // Start watching for new chat messages
-      this.startChatSync();
-
-      // Also do an immediate re-sync after a short delay (virtual list may render lazily)
-      this.scheduleSync();
-    } else if (this.chatContainer) {
-      // Fallback: append to chat container
-      this.chatContainer.appendChild(this.host);
-      this.isMounted = true;
-      console.debug("[HexKit] Integrated panel mounted to chat container (fallback)");
-      // Try to sync if virtualScroller exists
-      if (this.virtualScroller) {
-        this.syncChatMessages();
-        this.startChatSync();
-        this.scheduleSync();
-      }
-    } else {
-      // Final fallback: body
-      document.body.appendChild(this.host);
-      this.isMounted = true;
-      console.debug("[HexKit] Integrated panel mounted to body (chat container not found)");
-    }
-    this.refreshTheme();
-
-    // Ensure dice view is scrollable and stats are rendered if we have them
-    if (this.latestStats) {
-      this.renderDiceStats(this.latestStats);
-    }
-  }
-
-  private scheduleSync(): void {
-    if (this.syncTimer !== null) return;
-    this.syncTimer = window.setTimeout(() => {
-      this.syncTimer = null;
-      if (this.isMounted && this.currentView === "chat") {
-        this.syncChatMessages();
-      }
-    }, 300);
-  }
-
-  private startChatSync(): void {
-    if (this.chatSyncObserver) return;
-
-    // Watch both virtualScroller and virtualContainer for new messages
-    const targets: HTMLElement[] = [];
-    if (this.virtualScroller) targets.push(this.virtualScroller);
-    if (this.virtualContainer) targets.push(this.virtualContainer);
-    if (targets.length === 0) {
-      console.debug("[HexKit] No virtual scroller/container to watch for chat sync");
-      return;
-    }
-
-    this.chatSyncObserver = new MutationObserver(() => {
-      if (this.currentView === "chat") {
-        this.scheduleSync();
-      }
-    });
-
-    for (const target of targets) {
-      this.chatSyncObserver.observe(target, {
-        childList: true,
-        subtree: true,
-        characterData: true
-      });
-    }
-
-    console.debug("[HexKit] Started chat sync observer on", targets.length, "targets");
-
-    // Initial sync
-    this.syncChatMessages();
-
-    // Also periodically sync in case virtualized list loads messages lazily
-    this.startPeriodicSync();
-  }
-
-  private periodicSyncTimer: number | null = null;
-
-  private startPeriodicSync(): void {
-    if (this.periodicSyncTimer !== null) return;
-    this.periodicSyncTimer = window.setInterval(() => {
-      if (this.currentView === "chat" && this.isMounted) {
-        this.syncChatMessages();
-      }
-    }, 2000);
-  }
-
-  private stopPeriodicSync(): void {
-    if (this.periodicSyncTimer !== null) {
-      window.clearInterval(this.periodicSyncTimer);
-      this.periodicSyncTimer = null;
-    }
-  }
-
-  private syncChatMessages(): void {
-    if (!this.chatMessagesContainer || !this.isMounted) return;
-
-    // Check both virtualScroller and virtualContainer for messages
-    // (virtualized list might render in either depending on Colonist version)
-    const sources = [this.virtualScroller, this.virtualContainer].filter(Boolean) as HTMLElement[];
-    if (sources.length === 0) {
-      console.debug("[HexKit] No virtual scroller/container found for sync");
-      return;
-    }
-
-    let messages: NodeListOf<Element> | null = null;
-    let sourceUsed: HTMLElement | null = null;
-    for (const source of sources) {
-      const found = source.querySelectorAll('[data-index]');
-      if (found.length > 0) {
-        messages = found;
-        sourceUsed = source;
-        break;
-      }
-    }
-
-    if (messages && messages.length > 0) {
-      console.debug("[HexKit] Syncing", messages.length, "chat messages from", sourceUsed?.className);
-      this.chatMessagesContainer.innerHTML = "";
-      messages.forEach((msg) => {
-        const clone = msg.cloneNode(true) as HTMLElement;
-        // Remove virtual scroller specific attributes/styles that might interfere
-        clone.style.position = "";
-        clone.style.top = "";
-        clone.style.left = "";
-        clone.style.height = "";
-        this.chatMessagesContainer.appendChild(clone);
-      });
-
-      // Auto-scroll to bottom for new messages
-      this.chatMessagesContainer.scrollTop = this.chatMessagesContainer.scrollHeight;
-
-      // Remove loading placeholder if present
-      const loadingPlaceholder = this.chatMessagesContainer.querySelector(".empty-cell");
-      if (loadingPlaceholder && this.chatMessagesContainer.children.length > 1) {
-        loadingPlaceholder.remove();
-      }
-    } else {
-      console.debug("[HexKit] No chat messages found with [data-index] in virtual scroller/container");
-    }
-  }
-
-  unmount(): void {
-    if (this.chatSyncObserver) {
-      this.chatSyncObserver.disconnect();
-      this.chatSyncObserver = null;
-    }
-    if (this.chatMinimizeObserver) {
-      this.chatMinimizeObserver.disconnect();
-      this.chatMinimizeObserver = null;
-    }
-    if (this.chatDiscoveryTimer !== null) {
-      window.clearTimeout(this.chatDiscoveryTimer);
-      this.chatDiscoveryTimer = null;
-    }
-    this.stopPeriodicSync();
-
-    // Restore Colonist's original chat UI
-    if (this.virtualContainer) {
-      this.virtualContainer.style.display = this.originalVirtualContainerDisplay || "";
-    }
-    if (this.chatBottomContainer) {
-      this.chatBottomContainer.style.display = this.originalChatBottomDisplay || "";
-    }
-
-    if (this.host.isConnected) {
-      this.host.remove();
-    }
-    this.isMounted = false;
-    console.debug("[HexKit] Integrated panel unmounted, original chat restored");
-  }
-
-  update(settings: Settings): void {
-    const wasEnabled = this.isMounted && this.host.style.display !== "none";
-    this.settings = settings;
-    const nowEnabled = settings.integratedChatPanel;
-
-    if (nowEnabled && !wasEnabled) {
-      // Enable: mount if not already mounted
-      if (!this.isMounted) {
-        this.mount();
-      } else {
-        this.host.style.display = "flex";
-      }
-    } else if (!nowEnabled && wasEnabled) {
-      // Disable: unmount and restore original chat
-      this.unmount();
-    } else if (nowEnabled && this.minimized) {
-      // Enabled but chat is minimized - keep hidden
-      this.host.style.display = "none";
-    }
-
-    if (this.latestStats) {
-      this.renderDiceStats(this.latestStats);
-    }
-  }
-
-  setStatus(message: string): void {
-    this.status.textContent = message;
-  }
-
-  setDiceStats(stats: DiceStats): void {
-    this.latestStats = stats;
-    this.renderDiceStats(stats);
-  }
-
-  private renderDiceStats(stats: DiceStats): void {
-    const { showObservedCounts, showExpectedCounts, showDeviation } = this.settings;
-    this.diceViewButton.textContent = `View: ${viewLabel(this.diceViewMode)}`;
-    this.diceViewButton.title = "Cycle dice view: table, bars, numbers, or bell curve";
-    this.diceExplanation.textContent = explanationText(showObservedCounts, showExpectedCounts, showDeviation);
-
-    if (!showObservedCounts && !showExpectedCounts && !showDeviation) {
-      this.diceView.innerHTML = '<p class="empty-cell">Dice detail fields are hidden in settings.</p>';
-      return;
-    }
-
-    if (this.diceViewMode === "bars") {
-      this.diceView.innerHTML = renderBarView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
-    } else if (this.diceViewMode === "numbers") {
-      this.diceView.innerHTML = renderNumberView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
-    } else if (this.diceViewMode === "bell") {
-      this.diceView.innerHTML = renderBellCurveView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
-    } else {
-      this.diceView.innerHTML = renderTableView(stats.sums, showObservedCounts, showExpectedCounts, showDeviation);
-    }
-  }
-
-  private cycleDiceView(): void {
-    const currentIndex = DICE_VIEW_MODES.indexOf(this.diceViewMode);
-    this.diceViewMode = DICE_VIEW_MODES[(currentIndex + 1) % DICE_VIEW_MODES.length];
-    if (this.latestStats) {
-      this.renderDiceStats(this.latestStats);
-    } else {
-      this.diceViewButton.textContent = `View: ${viewLabel(this.diceViewMode)}`;
-    }
-  }
-
-  private switchView(view: "chat" | "dice" | "turn-timer"): void {
-    this.currentView = view;
-    this.chatTab.classList.toggle("active", view === "chat");
-    this.diceTab.classList.toggle("active", view === "dice");
-    this.turnTimerTab.classList.toggle("active", view === "turn-timer");
-    this.chatTab.setAttribute("aria-selected", view === "chat" ? "true" : "false");
-    this.diceTab.setAttribute("aria-selected", view === "dice" ? "true" : "false");
-    this.turnTimerTab.setAttribute("aria-selected", view === "turn-timer" ? "true" : "false");
-    this.chatView.style.display = view === "chat" ? "flex" : "none";
-    this.diceView.style.display = view === "dice" ? "flex" : "none";
-    this.turnTimerView.style.display = view === "turn-timer" ? "flex" : "none";
-
-    if (view === "chat") {
-      // Sync chat messages when switching to chat view
-      this.syncChatMessages();
-      // Ensure chat messages container is scrollable
-      this.chatMessagesContainer.style.overflow = "auto";
-      this.chatMessagesContainer.style.maxHeight = "none"; // Let flex handle it
-    } else if (view === "dice") {
-      // Ensure stats are rendered when switching to dice view
-      if (this.latestStats) {
-        this.renderDiceStats(this.latestStats);
-      }
-      // Ensure dice view inner is scrollable - flex layout handles height
-      const diceViewInner = this.diceView.querySelector<HTMLDivElement>(".hk-dice-view-inner");
-      if (diceViewInner) {
-        diceViewInner.style.overflow = "auto";
-        diceViewInner.style.minHeight = "0";
-      }
-    } else if (view === "turn-timer") {
-      // Turn timer view - stats will be rendered via setTurnTimerStats
-      // Ensure turn timer view inner is scrollable
-      const turnTimerViewInner = this.turnTimerView.querySelector<HTMLDivElement>(".hk-turn-timer-inner");
-      if (turnTimerViewInner) {
-        turnTimerViewInner.style.overflow = "auto";
-        turnTimerViewInner.style.minHeight = "0";
-      }
-    }
-  }
-
-  setPlayerLuck(players: PlayerLuck[], finalized = true): void {
-    // End-game luck (finalized)
-    this.playerLuckContainer.hidden = !finalized || !this.settings.playerLuckEnabled;
-    this.playerLuckContainer.innerHTML = players.length === 0
-      ? `<div class="empty-cell">No player-attributed rolls yet.</div>`
-      : players.map((player) => `
-        <div class="luck-row">
-          <strong>${escapeText(player.playerName)}</strong>
-          <span>${player.rolls} rolls</span>
-          <span class="luck-detail">avg ${player.average.toFixed(1)} · Δ ${formatSigned(player.deviation)} · z ${formatScore(player.zScore)}</span>
-          <span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "N/A" : statusLabel(player.status)}</span>
-        </div>
-      `).join("");
-
-    // Current luck (during game)
-    this.currentLuckContainer.hidden = finalized || !this.settings.playerLuckEnabled;
-    this.currentLuckContainer.innerHTML = players.length === 0
-      ? `<div class="empty-cell">No player-attributed rolls yet.</div>`
-      : players.map((player) => `
-        <div class="luck-row">
-          <strong>${escapeText(player.playerName)}</strong>
-          <span>${player.rolls} rolls</span>
-          <span class="luck-detail">avg ${player.average.toFixed(1)} · Δ ${formatSigned(player.deviation)} · z ${formatScore(player.zScore)}</span>
-          <span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "N/A" : statusLabel(player.status)}</span>
-        </div>
-      `).join("");
-  }
-
-  setFullscreenState(active: boolean): void {
-    // No fullscreen button in integrated panel
-  }
-
-  setTurnTimerStats(stats: TurnTimerStats): void {
-    if (!this.settings.turnTimerEnabled) {
-      this.turnTimerContainer.hidden = true;
-      this.turnTimerTab.hidden = true;
-      return;
-    }
-    this.turnTimerContainer.hidden = false;
-    this.turnTimerTab.hidden = false;
-
-    // Current turn display
-    if (stats.currentPlayer && stats.currentTurnStartTime) {
-      const elapsed = Date.now() - stats.currentTurnStartTime;
-      const minutes = Math.floor(elapsed / 60000);
-      const seconds = Math.floor((elapsed % 60000) / 1000);
-      this.currentTurnDisplay.innerHTML = `
-        <div class="hk-current-turn-active">
-          <span class="hk-current-turn-label">Current turn:</span>
-          <strong class="hk-current-turn-player">${escapeText(stats.currentPlayer)}</strong>
-          <span class="hk-current-turn-time">${minutes > 0 ? `${minutes}m ` : ""}${seconds}s</span>
-          <span class="hk-current-turn-number">(Turn #${stats.currentTurnNumber})</span>
-        </div>
-      `;
-    } else {
-      this.currentTurnDisplay.innerHTML = `
-        <div class="hk-current-turn-waiting">
-          <span class="hk-current-turn-label">Waiting for turn data...</span>
-        </div>
-      `;
-    }
-
-    // Player stats table
-    this.turnTimerTable.innerHTML = stats.players.length === 0
-      ? `<tr><td class="empty-cell" colspan="6">No turn data recorded yet.</td></tr>`
-      : stats.players.map((player) => {
-          const isCurrent = player.isCurrentTurn;
-          const rowClass = isCurrent ? "hk-current-turn-row" : "";
-          const avgTime = player.turnsTaken > 0 ? formatDurationPrecise(player.averageTimeMs) : "—";
-          const totalTime = formatDuration(player.totalTimeMs);
-          const minTime = player.turnsTaken > 0 ? formatDurationPrecise(player.minTimeMs) : "—";
-          const maxTime = player.turnsTaken > 0 ? formatDurationPrecise(player.maxTimeMs) : "—";
-          return `
-            <tr class="${rowClass}">
-              <th scope="row">${escapeText(player.playerName)}${isCurrent ? ' <span class="hk-current-badge">●</span>' : ""}</th>
-              <td>${player.turnsTaken}</td>
-              <td>${avgTime}</td>
-              <td>${totalTime}</td>
-              <td>${minTime}</td>
-              <td>${maxTime}</td>
-            </tr>
-          `;
-        }).join("");
-  }
-
-  refreshTheme(): void {
-    const rootStyle = getComputedStyle(document.documentElement);
-    const bodyStyle = document.body ? getComputedStyle(document.body) : undefined;
-    const themeHint = document.documentElement.dataset.theme ?? document.body?.dataset.theme;
-    const background = rootStyle.backgroundColor || bodyStyle?.backgroundColor || "";
-    const isDark = themeHint?.toLowerCase().includes("dark") || looksDark(background) || (
-      !themeHint && window.matchMedia("(prefers-color-scheme: dark)").matches
-    );
-
-    this.host.dataset.theme = isDark ? "dark" : "light";
-  }
-
-  private template(): string {
-    return `
-      <style>${INTEGRATED_STYLES}</style>
-      <div class="hk-root">
-        <div class="hk-view-tabs" role="tablist">
-          <button class="hk-chat-tab" role="tab" aria-selected="true" type="button">💬 Chat</button>
-          <button class="hk-dice-tab" role="tab" aria-selected="false" type="button">🎲 Dice</button>
-          <button class="hk-turn-timer-tab" role="tab" aria-selected="false" type="button" hidden>⏱ Turn Timer</button>
-        </div>
-
-        <div class="hk-chat-view" role="tabpanel">
-          <div class="hk-chat-messages">
-            <p class="empty-cell hk-loading-placeholder">Loading chat messages...</p>
-          </div>
-        </div>
-
-        <div class="hk-dice-view" role="tabpanel" style="display: none;">
-          <header class="hk-dice-header">
-            <span>Dice Statistics</span>
-            <button class="hk-dice-view-button" type="button" title="Cycle dice view">View: bell curve</button>
-          </header>
-          <p class="hk-dice-explanation">Now = observed count across all tracked players. Expected = total tracked rolls × the standard 2d6 chance for that sum.</p>
-          <div class="hk-dice-view-inner"></div>
-
-          <div class="hk-current-luck" hidden>
-            <div class="hk-section-header">Current Luck</div>
-            <div class="hk-current-luck-body"></div>
-          </div>
-
-          <div class="hk-player-luck" hidden>
-            <div class="hk-section-header">End-Game Luck</div>
-            <div class="hk-player-luck-body"></div>
-          </div>
-
-          <div class="hk-actions">
-            <button class="hk-action hk-finalize" type="button">Finalize Game</button>
-            <button class="hk-action hk-reset" type="button">Reset Data</button>
-          </div>
-          <p class="hk-status">Ready</p>
-        </div>
-
-        <div class="hk-turn-timer-view" role="tabpanel" style="display: none;">
-          <header class="hk-dice-header">
-            <span>Turn Timer</span>
-          </header>
-          <p class="hk-dice-explanation">Time tracked from turn start to dice roll. Current turn updates live.</p>
-          <div class="hk-turn-timer-container" hidden>
-            <div class="hk-current-turn-display hk-current-turn-waiting">Waiting for turn data...</div>
-            <div class="hk-turn-timer-inner">
-              <table>
-                <thead><tr><th scope="col">Player</th><th scope="col">Turns</th><th scope="col">Avg time</th><th scope="col">Total time</th><th scope="col">Min</th><th scope="col">Max</th></tr></thead>
-                <tbody class="hk-turn-timer-table-body"></tbody>
-              </table>
-            </div>
-          </div>
-
-          <div class="hk-actions">
-            <button class="hk-action hk-finalize" type="button">Finalize Game</button>
-            <button class="hk-action hk-reset" type="button">Reset Data</button>
-          </div>
-          <p class="hk-status">Ready</p>
-        </div>
-      </div>
-    `;
-  }
-}
-
-const INTEGRATED_STYLES = `
-  .hk-root {
-    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    font-size: 13px;
-    background: var(--colonist-bg);
-    color: var(--colonist-text);
-    border-radius: 0;
-    display: flex;
-    flex-direction: column;
-    height: 100%;
-    min-height: 300px;
-  }
-
-  .hk-view-tabs {
-    display: flex;
-    background: var(--colonist-beige);
-    border-bottom: 1px solid var(--colonist-border);
-    padding: 4px;
-    gap: 4px;
-    flex-shrink: 0;
-  }
-
-  .hk-chat-tab,
-  .hk-dice-tab {
-    flex: 1;
-    padding: 10px 12px;
-    background: transparent;
-    border: none;
-    border-radius: 6px;
-    color: var(--colonist-muted);
-    font-weight: 600;
-    font-size: 13px;
-    cursor: pointer;
-    transition: all 0.15s ease;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-  }
-
-  .hk-chat-tab:hover,
-  .hk-dice-tab:hover {
-    background: var(--colonist-beige-dark);
-    color: var(--colonist-text);
-  }
-
-  .hk-chat-tab.active,
-  .hk-dice-tab.active {
-    background: var(--colonist-bg);
-    color: var(--colonist-accent);
-    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-  }
-
-  .hk-chat-view,
-  .hk-dice-view {
-    flex: 1;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-  }
-
-  /* Chat view - messages scroll within */
-  .hk-chat-view {
-    overflow: hidden;
-  }
-  .hk-chat-messages {
-    flex: 1;
-    overflow: auto;
-    min-height: 0;
-    padding: 8px 12px;
-  }
-
-  /* Dice view - fixed header/explanation, scrollable content */
-  .hk-dice-view {
-    display: flex;
-    flex-direction: column;
-  }
-  .hk-dice-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    font-weight: 700;
-    font-size: 12px;
-    color: var(--colonist-muted);
-    flex-shrink: 0;
-    padding: 8px 12px 4px;
-    border-bottom: 1px solid var(--colonist-border);
-  }
-
-  .hk-dice-view-button {
-    background: var(--colonist-accent-soft);
-    border: 1px solid transparent;
-    border-radius: 6px;
-    color: var(--colonist-text);
-    font-size: 10px;
-    font-weight: 700;
-    padding: 4px 8px;
-    cursor: pointer;
-  }
-
-  .hk-dice-view-button:hover {
-    border-color: var(--colonist-accent);
-  }
-
-  .hk-dice-explanation {
-    font-size: 10px;
-    color: var(--colonist-muted);
-    line-height: 1.4;
-    margin: 0;
-    flex-shrink: 0;
-    padding: 4px 12px 8px;
-  }
-
-  .hk-dice-view-inner {
-    flex: 1;
-    overflow: auto;
-    min-height: 0;
-    padding: 0 12px 8px;
-  }
-
-  .hk-section-header {
-    font-weight: 700;
-    font-size: 12px;
-    color: var(--colonist-muted);
-    margin: 0 0 8px 0;
-    flex-shrink: 0;
-    padding: 0 12px;
-  }
-
-  /* Current luck (during game) */
-  .hk-current-luck {
-    flex-shrink: 0;
-    padding: 8px 12px 0;
-    border-top: 1px solid var(--colonist-border);
-  }
-  .hk-current-luck[hidden] { display: none; }
-  .hk-current-luck-body {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    max-height: 200px;
-    overflow: auto;
-    padding: 0 12px 8px;
-  }
-
-  /* End-game luck (finalized) */
-  .hk-player-luck {
-    flex-shrink: 0;
-    padding: 8px 12px 0;
-    border-top: 1px solid var(--colonist-border);
-  }
-  .hk-player-luck[hidden] { display: none; }
-  .hk-player-luck-body {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    max-height: 200px;
-    overflow: auto;
-    padding: 0 12px 8px;
-  }
-
-  .luck-row {
-    display: grid;
-    grid-template-columns: 1fr auto auto auto;
-    gap: 8px;
-    padding: 8px;
-    background: var(--colonist-surface);
-    border-radius: 6px;
-    font-size: 11px;
-    align-items: center;
-  }
-
-  .luck-row strong {
-    color: var(--colonist-text);
-  }
-
-  .luck-row span {
-    color: var(--colonist-muted);
-  }
-
-  .luck-detail {
-    font-size: 9px;
-    white-space: nowrap;
-  }
-
-  .luck-label {
-    font-weight: 700;
-    font-size: 10px;
-    padding: 2px 6px;
-    border-radius: 4px;
-  }
-
-  .luck-above { background: var(--colonist-green); color: white; }
-  .luck-below { background: var(--colonist-red); color: white; }
-  .luck-average, .luck-insufficient { background: var(--colonist-accent); color: white; }
-
-  .hk-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 8px 12px 0;
-    border-top: 1px solid var(--colonist-border);
-    flex-shrink: 0;
-  }
-
-  .hk-action {
-    flex: 1;
-    min-width: 80px;
-    padding: 8px 10px;
-    background: transparent;
-    border: 1px solid var(--colonist-border);
-    border-radius: 6px;
-    color: var(--colonist-muted);
-    font-size: 11px;
-    cursor: pointer;
-  }
-
-  .hk-action:hover {
-    background: var(--colonist-surface);
-    color: var(--colonist-text);
-    border-color: var(--colonist-accent);
-  }
-
-  .hk-status {
-    font-size: 11px;
-    color: var(--colonist-muted);
-    margin: 0;
-    padding: 8px 12px 0;
-    border-top: 1px solid var(--colonist-border);
-    flex-shrink: 0;
-  }
-
-  .empty-cell {
-    color: var(--colonist-muted);
-    padding: 12px;
-    text-align: center;
-    font-size: 11px;
-  }
-
-  /* ===== Improved Table View (compact, data-dense, color-coded) ===== */
-  .hk-dice-view-inner .table-wrap {
-    overflow: auto;
-  }
-
-  .hk-dice-view-inner table {
-    border-collapse: collapse;
-    font-size: 11px;
-    width: 100%;
-  }
-
-  .hk-dice-view-inner th,
-  .hk-dice-view-inner td {
-    border-top: 1px solid var(--colonist-border);
-    padding: 5px 8px;
-    text-align: right;
-    vertical-align: middle;
-  }
-
-  .hk-dice-view-inner th:first-child,
-  .hk-dice-view-inner td:first-child {
-    text-align: left;
-    padding-left: 8px;
-  }
-
-  .hk-dice-view-inner th:last-child,
-  .hk-dice-view-inner td:last-child {
-    padding-right: 8px;
-  }
-
-  .hk-dice-view-inner thead th {
-    color: var(--colonist-muted);
-    font-size: 9px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    white-space: nowrap;
-    position: sticky;
-    top: 0;
-    background: var(--colonist-bg);
-    z-index: 1;
-  }
-
-  /* Color-coded headers based on column performance */
-  .hk-dice-view-inner thead th.header-above { border-bottom: 2px solid var(--colonist-green); }
-  .hk-dice-view-inner thead th.header-below { border-bottom: 2px solid var(--colonist-red); }
-  .hk-dice-view-inner thead th.header-average { border-bottom: 2px solid var(--colonist-accent); }
-
-  .hk-dice-view-inner tbody th {
-    font-weight: 700;
-    color: var(--colonist-text);
-    font-size: 12px;
-  }
-
-  /* Ratio label on bars */
-  .ratio-label {
-    font-size: 9px;
-    color: var(--colonist-muted);
-    margin-left: 6px;
-    font-variant-numeric: tabular-nums;
-  }
-
-  /* Over/under indicator dots in table cells */
-  .cell-indicator {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-  }
-  .cell-indicator .status-dot { flex-shrink: 0; }
-
-  .status-dot {
-    background: var(--colonist-muted);
-    border-radius: 50%;
-    display: inline-block;
-    height: 7px;
-    vertical-align: middle;
-    width: 7px;
-    flex-shrink: 0;
-  }
-
-  .status-above { background: var(--colonist-green); }
-  .status-below { background: var(--colonist-red); }
-  .status-average { background: var(--colonist-accent); }
-
-  .delta-value { margin-left: 4px; font-size: 10px; }
-
-  /* ===== Improved Bar View ===== */
-  .bar-legend { align-items: center; color: var(--colonist-muted); display: flex; font-size: 9px; gap: 8px; padding: 0 0 8px; flex-wrap: wrap; }
-  .bar-key { border-radius: 2px; display: inline-block; height: 8px; width: 16px; }
-  .bar-key.actual { background: var(--colonist-accent); }
-  .bar-key.expected { background: var(--colonist-text); opacity: 0.5; width: 2px; }
-  .bar-list { display: grid; gap: 6px; padding: 0 0 8px; }
-  .bar-row { align-items: center; display: grid; gap: 8px; grid-template-columns: 24px minmax(0, 1fr) auto; min-height: 18px; }
-  .bar-sum { font-size: 11px; font-weight: 700; color: var(--colonist-text); width: 24px; text-align: right; }
-  .bar-track { background: var(--colonist-surface-strong); border-radius: 4px; height: 10px; min-width: 0; position: relative; }
-  .bar-fill { border-radius: 4px; display: block; height: 100%; min-width: 2px; transition: width 0.2s ease; }
-  .bar-fill.bar-above { background: var(--colonist-green); }
-  .bar-fill.bar-below { background: var(--colonist-red); }
-  .bar-fill.bar-average, .bar-fill.bar-neutral { background: var(--colonist-accent); }
-  .expected-marker {
-    background: var(--colonist-text);
-    border: 1px solid var(--colonist-bg);
-    border-radius: 1px;
-    height: 14px;
-    position: absolute;
-    top: -2px;
-    transform: translateX(-50%);
-    width: 2px;
-    z-index: 2;
-    pointer-events: none;
-  }
-  .bar-value { color: var(--colonist-muted); font-size: 10px; min-width: 50px; text-align: right; font-variant-numeric: tabular-nums; }
-  .bar-ratio { font-size: 9px; color: var(--colonist-accent); margin-left: 6px; white-space: nowrap; }
-
-  /* ===== Improved Number View ===== */
-  .number-list { display: grid; gap: 3px; padding: 0 0 8px; }
-  .number-row {
-    align-items: center;
-    border-top: 1px solid var(--colonist-border);
-    display: grid;
-    gap: 6px;
-    grid-template-columns: 24px repeat(3, minmax(0, 1fr)) auto;
-    padding: 6px 0;
-    font-size: 11px;
-  }
-  .number-sum { font-size: 11px; font-weight: 700; color: var(--colonist-text); text-align: right; }
-  .number-row > span { display: flex; flex-direction: column; min-width: 0; text-align: right; }
-  .number-row b { font-size: 11px; font-weight: 700; color: var(--colonist-text); line-height: 1.2; }
-  .number-row small { color: var(--colonist-muted); font-size: 8px; margin-top: 1px; line-height: 1; }
-  .number-status { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
-  .number-status .status-dot { margin-bottom: 0; }
-
-  /* ===== Improved Bell Curve View (horizontal bars with proper scaling) ===== */
-  .bell-curve-container { display: flex; flex-direction: column; gap: 8px; width: 100%; }
-  .bell-legend { display: flex; flex-wrap: wrap; gap: 12px; padding: 4px 0; font-size: 10px; color: var(--colonist-muted); }
-  .bell-legend-item { display: flex; align-items: center; gap: 4px; }
-  .bell-legend-color { width: 16px; height: 8px; border-radius: 2px; }
-  .bell-legend-color.observed { background: var(--colonist-accent); }
-  .bell-legend-color.expected { background: var(--colonist-text); opacity: 0.65; }
-  .bell-legend-color.above { background: var(--colonist-green); }
-  .bell-legend-color.average { background: var(--colonist-accent); }
-  .bell-legend-color.below { background: var(--colonist-red); }
-  .bell-bars { display: flex; flex-direction: column; gap: 4px; }
-  .bell-bar { display: flex; align-items: center; gap: 8px; height: 22px; }
-  .bell-label { font-weight: 700; font-size: 12px; color: var(--colonist-text); width: 32px; text-align: right; flex-shrink: 0; padding-right: 8px; }
-  .bell-track { flex: 1; height: 100%; background: var(--colonist-surface-strong); border-radius: 4px; position: relative; overflow: hidden; min-width: 0; }
-  /* Observed fill - grows from left, rounded right end */
-  .bell-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; border-top-right-radius: 4px; border-bottom-right-radius: 4px; transition: width 0.3s ease; }
-  .bell-fill-observed { opacity: 0.95; }
-  .bell-fill-observed.status-above { background: var(--colonist-green); }
-  .bell-fill-observed.status-below { background: var(--colonist-red); }
-  .bell-fill-observed.status-average, .bell-fill-observed.status-neutral { background: var(--colonist-accent); }
-  /* Expected marker - thin line at expected position */
-  .bell-fill-expected { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--colonist-text); opacity: 0.8; pointer-events: none; z-index: 3; }
-  .bell-value { font-size: 10px; color: var(--colonist-muted); min-width: 60px; text-align: right; font-variant-numeric: tabular-nums; padding-left: 8px; }
-  .bell-ratio { font-size: 9px; color: var(--colonist-accent); margin-left: 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-
-  /* Loading placeholder */
-  .hk-loading-placeholder {
-    animation: pulse 1.5s ease-in-out infinite;
-  }
-  @keyframes pulse {
-    0%, 100% { opacity: 0.5; }
-    50% { opacity: 1; }
-  }
-
-  .integrated-title {
-    font-weight: 800;
-    font-size: 14px;
-    color: var(--colonist-text);
-  }
-
-  .integrated-dice-section {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .integrated-dice-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    font-weight: 700;
-    font-size: 12px;
-    color: var(--colonist-muted);
-  }
-
-  .integrated-dice-view-button {
-    background: var(--colonist-accent-soft);
-    border: 1px solid transparent;
-    border-radius: 6px;
-    color: var(--colonist-text);
-    font-size: 10px;
-    font-weight: 700;
-    padding: 4px 8px;
-    cursor: pointer;
-  }
-
-  .integrated-dice-view-button:hover {
-    border-color: var(--colonist-accent);
-  }
-
-  .integrated-dice-explanation {
-    font-size: 10px;
-    color: var(--colonist-muted);
-    line-height: 1.4;
-    margin: 0;
-  }
-
-  .integrated-dice-view {
-    max-height: 250px;
-    overflow: auto;
-  }
-
-  .integrated-section-header {
-    font-weight: 700;
-    font-size: 12px;
-    color: var(--colonist-muted);
-    margin-bottom: 8px;
-  }
-
-  .integrated-player-luck-body {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    max-height: 200px;
-    overflow: auto;
-  }
-
-  .luck-row {
-    display: grid;
-    grid-template-columns: 1fr auto auto auto;
-    gap: 8px;
-    padding: 8px;
-    background: var(--colonist-surface);
-    border-radius: 6px;
-    font-size: 11px;
-    align-items: center;
-  }
-
-  .luck-row strong {
-    color: var(--colonist-text);
-  }
-
-  .luck-row span {
-    color: var(--colonist-muted);
-  }
-
-  .luck-detail {
-    font-size: 9px;
-    white-space: nowrap;
-  }
-
-  .luck-label {
-    font-weight: 700;
-    font-size: 10px;
-    padding: 2px 6px;
-    border-radius: 4px;
-  }
-
-  .luck-above { background: var(--colonist-green); color: white; }
-  .luck-below { background: var(--colonist-red); color: white; }
-  .luck-average, .luck-insufficient { background: var(--colonist-accent); color: white; }
-
-  .integrated-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding-top: 8px;
-    border-top: 1px solid var(--colonist-border);
-  }
-
-  .integrated-action {
-    flex: 1;
-    min-width: 80px;
-    padding: 8px 10px;
-    background: transparent;
-    border: 1px solid var(--colonist-border);
-    border-radius: 6px;
-    color: var(--colonist-muted);
-    font-size: 11px;
-    cursor: pointer;
-  }
-
-  .integrated-action:hover {
-    background: var(--colonist-surface);
-    color: var(--colonist-text);
-    border-color: var(--colonist-accent);
-  }
-
-  .integrated-status {
-    font-size: 11px;
-    color: var(--colonist-muted);
-    margin: 0;
-    padding-top: 8px;
-    border-top: 1px solid var(--colonist-border);
-  }
-
-  .empty-cell {
-    color: var(--colonist-muted);
-    padding: 12px;
-    text-align: center;
-    font-size: 11px;
-  }
-
-  /* Table styles for integrated panel */
-  .integrated-dice-view .table-wrap {
-    max-height: 250px;
-    overflow: auto;
-  }
-
-  .integrated-dice-view table {
-    border-collapse: collapse;
-    font-size: 11px;
-    width: 100%;
-  }
-
-  .integrated-dice-view th,
-  .integrated-dice-view td {
-    border-top: 1px solid var(--colonist-border);
-    padding: 6px 10px;
-    text-align: right;
-  }
-
-  .integrated-dice-view th:first-child,
-  .integrated-dice-view td:first-child {
-    text-align: left;
-  }
-
-  .integrated-dice-view thead th {
-    color: var(--colonist-muted);
-    font-size: 9px;
-    font-weight: 700;
-  }
-
-  .integrated-dice-view tbody th {
-    font-weight: 700;
-    color: var(--colonist-text);
-  }
-
-  .status-dot {
-    background: var(--colonist-muted);
-    border-radius: 50%;
-    display: inline-block;
-    height: 7px;
-    vertical-align: middle;
-    width: 7px;
-  }
-
-  .status-above { background: var(--colonist-green); }
-  .status-below { background: var(--colonist-red); }
-  .status-average { background: var(--colonist-accent); }
-
-  .delta-value { margin-left: 4px; }
-
-  /* Bar view styles */
-  .bar-legend { align-items: center; color: var(--colonist-muted); display: flex; font-size: 9px; gap: 4px; padding: 0 0 7px; }
-  .bar-key { border-radius: 2px; display: inline-block; height: 7px; width: 14px; }
-  .bar-key.actual { background: var(--colonist-accent); margin-left: 2px; }
-  .bar-key.expected { background: var(--colonist-text); margin-left: 5px; opacity: .65; width: 2px; }
-  .bar-list { display: grid; gap: 5px; padding: 0 0 11px; }
-  .bar-row { align-items: center; display: grid; gap: 6px; grid-template-columns: 18px minmax(0, 1fr) auto; min-height: 15px; }
-  .bar-sum { font-size: 10px; font-weight: 700; }
-  .bar-track { background: var(--colonist-surface-strong); border-radius: 4px; height: 9px; min-width: 0; position: relative; }
-  .bar-fill { border-radius: 4px; display: block; height: 100%; min-width: 2px; }
-  .bar-fill.bar-above { background: var(--colonist-green); }
-  .bar-fill.bar-below { background: var(--colonist-red); }
-  .bar-fill.bar-average, .bar-fill.bar-neutral { background: var(--colonist-accent); }
-  .expected-marker { background: var(--colonist-text); border: 1px solid var(--colonist-bg); border-radius: 1px; height: 13px; position: absolute; top: -2px; transform: translateX(-1px); width: 2px; }
-  .bar-value { color: var(--colonist-muted); font-size: 9px; min-width: 34px; text-align: right; }
-
-  /* Number view styles */
-  .number-list { display: grid; gap: 4px; padding: 0 0 11px; }
-  .number-row { align-items: center; border-top: 1px solid var(--colonist-border); display: grid; gap: 6px; grid-template-columns: 18px repeat(4, minmax(0, 1fr)); padding: 5px 0; }
-  .number-sum { font-size: 11px; }
-  .number-row span { display: flex; flex-direction: column; min-width: 0; text-align: right; }
-  .number-row b { font-size: 10px; font-weight: 700; }
-  .number-row small { color: var(--colonist-muted); font-size: 8px; margin-top: 1px; }
-  .number-status { align-items: flex-end; }
-  .number-status .status-dot { margin-bottom: 2px; }
-
-  /* Turn timer tab */
-  .hk-turn-timer-tab {
-    flex: 1;
-    padding: 10px 12px;
-    background: transparent;
-    border: none;
-    border-radius: 6px;
-    color: var(--colonist-muted);
-    font-weight: 600;
-    font-size: 13px;
-    cursor: pointer;
-    transition: all 0.15s ease;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-  }
-
-  .hk-turn-timer-tab:hover {
-    background: var(--colonist-beige-dark);
-    color: var(--colonist-text);
-  }
-
-  .hk-turn-timer-tab.active {
-    background: var(--colonist-bg);
-    color: var(--colonist-accent);
-    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-  }
-
-  .hk-turn-timer-view,
-  .hk-dice-view {
-    flex: 1;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-  }
-
-  .hk-turn-timer-view {
-    overflow: hidden;
-  }
-
-  .hk-turn-timer-view .hk-dice-explanation {
-    font-size: 10px;
-    color: var(--colonist-muted);
-    line-height: 1.4;
-    margin: 0;
-    flex-shrink: 0;
-    padding: 0 12px;
-  }
-
-  .hk-current-turn-active {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    background: var(--colonist-accent-soft);
-    border-radius: 8px;
-    margin: 0 12px 8px;
-  }
-
-  .hk-current-turn-label {
-    font-size: 11px;
-    color: var(--colonist-muted);
-  }
-
-  .hk-current-turn-player {
-    font-size: 13px;
-    font-weight: 700;
-  }
-
-  .hk-current-turn-time {
-    font-variant-numeric: tabular-nums;
-    font-weight: 600;
-    color: var(--colonist-text);
-    background: var(--colonist-surface-strong);
-    padding: 2px 8px;
-    border-radius: 4px;
-  }
-
-  .hk-current-turn-number {
-    font-size: 11px;
-    color: var(--colonist-muted);
-  }
-
-  .hk-current-turn-waiting {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    color: var(--colonist-muted);
-  }
-
-  .hk-turn-timer-container { flex: 1; overflow: auto; min-height: 0; padding: 0 12px; display: flex; flex-direction: column; gap: 12px; }
-  .hk-turn-timer-inner { min-height: 0; }
-  .hk-turn-timer-container table {
-    border-collapse: collapse;
-    font-size: 11px;
-    width: 100%;
-  }
-  .hk-turn-timer-container th,
-  .hk-turn-timer-container td {
-    border-top: 1px solid var(--colonist-border);
-    padding: 6px 10px;
-    text-align: right;
-  }
-  .hk-turn-timer-container th:first-child,
-  .hk-turn-timer-container td:first-child {
-    text-align: left;
-  }
-  .hk-turn-timer-container thead th {
-    color: var(--colonist-muted);
-    font-size: 9px;
-    font-weight: 700;
-  }
-  .hk-turn-timer-container tbody th {
-    font-weight: 700;
-    color: var(--colonist-text);
-  }
-  .hk-turn-timer-container tr.hk-current-turn-row { background: var(--colonist-accent-soft); }
-  .hk-turn-timer-container .hk-current-badge {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--colonist-accent);
-    margin-left: 6px;
-    vertical-align: middle;
-    animation: pulse 1.5s ease-in-out infinite;
-  }
-  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
-`;
 
 function renderTableView(
   sums: DiceStats["sums"],
@@ -2044,8 +818,9 @@ function renderTableView(
   const rows = sums.map((stat) => {
     const cells = [`<th scope=\"row\">${stat.total}</th>`];
     if (showObserved) {
-      const ratio = stat.expected > 0 ? (stat.observed / stat.expected).toFixed(2) : "—";
-      cells.push(`<td><span class=\"cell-indicator\"><span class=\"status-dot status-${stat.status}\"></span>${stat.observed}<span class=\"ratio-label\">(${ratio})</span></span></td>`);
+      const ratioValue = deviationRatio(stat.observed, stat.probability > 0 ? stat.expected / stat.probability : 0, stat.probability);
+      const ratio = ratioValue !== null ? ratioValue.toFixed(2) : "—";
+      cells.push(`<td><span class=\"cell-indicator\"><span class=\"status-dot status-${stat.status}\"></span>${stat.observed}${showDeviation ? `<span class=\"ratio-label\">(${ratio})</span>` : ""}</span></td>`);
     }
     if (showExpected) {
       cells.push(`<td>${formatExpected(stat.expected)}</td><td>${formatPercent(stat.probability)}</td>`);
@@ -2082,7 +857,8 @@ function renderBarView(
     const observedWidth = (stat.observed / maxValue) * 100;
     const expectedPosition = (stat.expected / maxValue) * 100;
     const barStatus = showDeviation ? stat.status : "neutral";
-    const ratio = stat.expected > 0 ? (stat.observed / stat.expected).toFixed(2) : "—";
+    const ratioValue = deviationRatio(stat.observed, stat.probability > 0 ? stat.expected / stat.probability : 0, stat.probability);
+      const ratio = ratioValue !== null ? ratioValue.toFixed(2) : "—";
     return `<div class=\"bar-row\" role=\"listitem\">
       <span class=\"bar-sum\">${stat.total}</span>
       <div class=\"bar-track\">
@@ -2108,7 +884,8 @@ function renderNumberView(
   showDeviation: boolean,
 ): string {
   const rows = sums.map((stat) => {
-    const ratio = stat.expected > 0 ? (stat.observed / stat.expected).toFixed(2) : "—";
+    const ratioValue = deviationRatio(stat.observed, stat.probability > 0 ? stat.expected / stat.probability : 0, stat.probability);
+      const ratio = ratioValue !== null ? ratioValue.toFixed(2) : "—";
     return `<div class=\"number-row\">
       <strong class=\"number-sum\">${stat.total}</strong>
       ${showObserved ? `<span><b>${stat.observed}</b><small>observed</small></span>` : ""}
@@ -2142,7 +919,8 @@ function renderBellCurveView(
     const expectedPct = showExpected ? (stat.expected / referenceMax) * 100 : 0;
     const status = showDeviation ? stat.status : "neutral";
     const statusClass = showDeviation ? `status-${stat.status}` : "";
-    const ratio = stat.expected > 0 ? (stat.observed / stat.expected).toFixed(2) : "—";
+    const ratioValue = deviationRatio(stat.observed, stat.probability > 0 ? stat.expected / stat.probability : 0, stat.probability);
+      const ratio = ratioValue !== null ? ratioValue.toFixed(2) : "—";
 
     // Determine bar color based on status
     let observedColor = "var(--colonist-accent)";
@@ -2159,7 +937,7 @@ function renderBellCurveView(
         ${showObserved ? `<span class="bell-fill-observed ${statusClass}" style="width: ${observedPct.toFixed(1)}%; background: ${observedColor};"></span>` : ""}
       </div>
       <span class="bell-value">${showObserved ? stat.observed : ""}${showObserved && showExpected ? " / " : ""}${showExpected ? formatExpected(stat.expected) : ""}</span>
-      ${showObserved && showExpected ? `<span class="bell-ratio">${ratio}×</span>` : ""}
+      ${showObserved && showExpected && showDeviation ? `<span class="bell-ratio">${ratio}×</span>` : ""}
     </div>`;
   }).join("");
 
@@ -2241,6 +1019,7 @@ function looksDark(color: string): boolean {
   return (red * 299 + green * 587 + blue * 114) / 1000 < 128;
 }
 
+
 const STYLES = `
   :host {
     all: initial;
@@ -2249,6 +1028,7 @@ const STYLES = `
   }
 
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   button, input { font: inherit; }
   button { cursor: pointer; }
 
@@ -2284,8 +1064,10 @@ const STYLES = `
     --hexkit-shadow: 0 18px 48px rgba(0, 0, 0, .38);
   }
 
-  /* Colonist theme variables (matched from Colonist CSS) */
-  .root.integrated {
+  /* Colonist theme variables (matched from Colonist CSS). Defined on .root
+     (not just .root.integrated) because the shared dice-view renderers
+     reference them in the floating panel too. */
+  .root {
     --colonist-bg: var(--hexkit-bg);
     --colonist-surface: var(--hexkit-surface);
     --colonist-surface-strong: var(--hexkit-surface-strong);
@@ -2301,7 +1083,7 @@ const STYLES = `
     --colonist-green: #4a9b4a;
   }
 
-  :host([data-theme="dark"]) .root.integrated {
+  :host([data-theme="dark"]) .root {
     --colonist-bg: #18202b;
     --colonist-surface: #202a38;
     --colonist-surface-strong: #293548;
@@ -2317,6 +1099,7 @@ const STYLES = `
     --colonist-green: #6bc56b;
   }
 
+  .root, .root *, .root *::before, .root *::after { box-sizing: border-box; }
   .toggle-button {
     flex-shrink: 0;
   }
@@ -2327,7 +1110,9 @@ const STYLES = `
     border-radius: 18px;
     box-shadow: var(--hexkit-shadow);
     margin-top: 10px;
-    overflow: hidden;
+    max-height: calc(100dvh - 88px);
+    overflow-x: hidden;
+    overflow-y: auto;
     width: min(340px, calc(100vw - 32px));
     position: relative;
   }
@@ -2372,7 +1157,9 @@ const STYLES = `
     border-radius: 18px;
     box-shadow: var(--hexkit-shadow);
     margin-top: 10px;
-    overflow: hidden;
+    max-height: calc(100dvh - 88px);
+    overflow-x: hidden;
+    overflow-y: auto;
     position: relative;
     width: min(340px, calc(100vw - 32px));
   }
@@ -2390,7 +1177,7 @@ const STYLES = `
   .summary-card { background: var(--hexkit-surface); border: 1px solid var(--hexkit-border); border-radius: 13px; padding: 13px 14px; }
   .summary-label { color: var(--hexkit-muted); display: block; font-size: 11px; margin-bottom: 3px; }
   .summary-card strong { display: block; font-size: 14px; }
-  .status { color: var(--hexkit-muted); font-size: 12px; line-height: 1.45; margin: 5px 0 0; }
+  .status { color: var(--hexkit-muted); font-size: 12px; line-height: 1.45; margin: 5px 0 0; overflow-wrap: break-word; }
   .dice-card, .player-luck-card { border: 1px solid var(--hexkit-border); border-radius: 13px; margin: 0 14px 10px; overflow: hidden; }
   .player-luck-card[hidden] { display: none; }
   .dice-card-heading { align-items: center; display: flex; gap: 8px; justify-content: space-between; padding: 11px 12px 9px; }
@@ -2400,12 +1187,27 @@ const STYLES = `
   .legend .status-dot { margin-left: 4px; }
   .view-button { background: var(--hexkit-accent-soft); border: 1px solid transparent; border-radius: 7px; color: var(--hexkit-text); font-size: 10px; font-weight: 700; padding: 5px 7px; }
   .view-button:hover, .view-button:focus-visible { border-color: var(--hexkit-accent); outline: none; }
-  .dice-explanation { color: var(--hexkit-muted); font-size: 10px; line-height: 1.4; margin: 0; padding: 0 12px 9px; }
-  .table-wrap { max-height: 230px; overflow: auto; }
-  table { border-collapse: collapse; font-size: 11px; width: 100%; }
+  .dice-explanation { color: var(--hexkit-muted); font-size: 10.5px; line-height: 1.45; margin: 0; padding: 0 12px 9px; overflow-wrap: break-word; }
+  .table-wrap { overflow-x: auto; overflow-y: visible; }
+  .tab-bar { display: flex; gap: 3px; flex-wrap: nowrap; margin: 8px 10px; }
+  .dice-card, .player-luck-card, .current-luck-container, .turn-timer-card, .robber-card, .settings-panel { margin: 0 14px 10px; }
+  .build-stamp { padding: 0 16px; margin: 6px 0 0; font-size: 10px; opacity: 0.65; }
+  .tab-button { flex: 1 1 0; min-width: 0; padding: 6px 1px; font-size: 11px; letter-spacing: -.01em; border-radius: 8px; border: 1px solid var(--hexkit-border, #ccc); background: transparent; color: inherit; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tab-button.tab-active { background: var(--hexkit-accent, #2563eb); color: #fff; }
+  .turn-timer-card table, .robber-card table { font-size: 12px; table-layout: fixed; width: 100%; }
+  .turn-timer-card table { font-size: 10.5px; table-layout: fixed; width: 100%; }
+  .turn-timer-card th:first-child, .turn-timer-card td:first-child { width: 34%; }
+  .robber-card th:first-child, .robber-card td:first-child { width: 40%; }
+  .turn-timer-card th, .turn-timer-card td, .robber-card th, .robber-card td { padding: 6px 4px; }
+  .player-luck-card table { font-size: 12px; }
+  .player-luck-card th, .player-luck-card td { padding: 7px 6px; }
+  .turn-timer-card th, .turn-timer-card td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .turn-timer-table-body th { white-space: nowrap; }
+  .current-badge { white-space: nowrap; }
+  table { border-collapse: collapse; font-size: 11.5px; width: 100%; }
   th, td { border-top: 1px solid var(--hexkit-border); padding: 6px 10px; text-align: right; }
   th:first-child, td:first-child { text-align: left; }
-  thead th { color: var(--hexkit-muted); font-size: 9px; font-weight: 700; }
+  thead th { color: var(--hexkit-muted); font-size: 10px; font-weight: 700; }
   tbody th { font-weight: 700; }
   .status-dot { background: var(--hexkit-muted); border-radius: 50%; display: inline-block; height: 7px; vertical-align: middle; width: 7px; }
   .status-above { background: #42ae72; }
@@ -2413,7 +1215,7 @@ const STYLES = `
   .status-average { background: #e0ae48; }
   .delta-value { margin-left: 4px; }
   .luck-label { font-size: 10px; font-weight: 700; }
-  .luck-detail { color: var(--hexkit-muted); display: block; font-size: 9px; margin-top: 2px; white-space: nowrap; }
+  .luck-detail { color: var(--hexkit-muted); display: block; font-size: 10px; margin-top: 2px; }
   .luck-above { color: #42ae72; }
   .luck-below { color: #dc5f68; }
   .luck-average, .luck-insufficient { color: #b7831e; }
@@ -2421,7 +1223,10 @@ const STYLES = `
   .current-luck-container { border: 1px solid var(--hexkit-border); border-radius: 13px; margin: 0 14px 10px; }
   .current-luck-container[hidden] { display: none; }
   .current-luck-body { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; }
-  .luck-row { display: grid; grid-template-columns: 1fr auto auto auto; gap: 8px; padding: 8px; background: var(--hexkit-surface); border-radius: 6px; font-size: 11px; align-items: center; }
+  .luck-row { display: grid; grid-template-columns: minmax(64px,1fr) auto auto; gap: 3px 8px; padding: 9px 10px; background: var(--hexkit-surface); border-radius: 6px; font-size: 12px; align-items: center; }
+  .luck-row strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .luck-row .luck-detail { grid-column: 1 / -1; white-space: normal; font-size: 10.5px; }
+  .luck-row .luck-label { justify-self: end; grid-row: 1; grid-column: 3; white-space: nowrap; }
   .luck-row strong { color: var(--hexkit-text); }
   .luck-row span { color: var(--hexkit-muted); }
   .luck-row .luck-label { font-weight: 700; font-size: 10px; padding: 2px 6px; border-radius: 4px; }
@@ -2433,11 +1238,13 @@ const STYLES = `
   .turn-timer-card { border: 1px solid var(--hexkit-border); border-radius: 13px; margin: 0 14px 10px; }
   .turn-timer-card[hidden] { display: none; }
   .dice-card-heading .current-turn-display { font-size: 13px; color: var(--hexkit-accent); }
-  .current-turn-active { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--hexkit-accent-soft); border-radius: 8px; margin: 0 12px 8px; }
-  .current-turn-label { font-size: 11px; color: var(--hexkit-muted); }
-  .current-turn-player { font-size: 13px; font-weight: 700; }
-  .current-turn-time { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--hexkit-text); background: var(--hexkit-surface-strong); padding: 2px 8px; border-radius: 4px; }
-  .current-turn-number { font-size: 11px; color: var(--hexkit-muted); }
+  .current-turn-active { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 12px; background: var(--hexkit-accent-soft); border-radius: 8px; margin: 0 12px 8px; }
+  .current-turn-label { font-size: 11px; color: var(--hexkit-muted); white-space: nowrap; }
+  .current-turn-player { font-size: 13px; font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .current-turn-number { font-size: 11px; color: var(--hexkit-muted); white-space: nowrap; margin-left: auto; }
+  /* Time pill takes its own full-width line and never wraps token-by-token
+     ("1m 1s / total · / 1m 1s / active" squish, Dec 21). */
+  .current-turn-time { flex: 1 1 100%; order: 4; white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--hexkit-text); background: var(--hexkit-surface-strong); padding: 4px 10px; border-radius: 4px; text-align: center; }
   .current-turn-waiting { display: flex; align-items: center; gap: 8px; padding: 8px 12px; color: var(--hexkit-muted); }
   .turn-timer-table-body tr.current-turn-row { background: var(--hexkit-accent-soft); }
   .turn-timer-table-body .current-badge { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--hexkit-accent); margin-left: 6px; vertical-align: middle; animation: pulse 1.5s ease-in-out infinite; }
@@ -2447,7 +1254,7 @@ const STYLES = `
   .bar-key.actual { background: var(--hexkit-accent); margin-left: 2px; }
   .bar-key.expected { background: var(--hexkit-text); margin-left: 5px; opacity: .65; width: 2px; }
   .bar-list { display: grid; gap: 5px; padding: 0 12px 11px; }
-  .bar-row { align-items: center; display: grid; gap: 6px; grid-template-columns: 18px minmax(0, 1fr) auto; min-height: 15px; }
+  .bar-row { align-items: center; display: grid; gap: 6px; grid-template-columns: 18px minmax(0, 1fr) auto auto; min-height: 15px; }
   .bar-sum { font-size: 10px; font-weight: 700; }
   .bar-track { background: var(--hexkit-surface-strong); border-radius: 4px; height: 9px; min-width: 0; position: relative; }
   .bar-fill { border-radius: 4px; display: block; height: 100%; min-width: 2px; }
@@ -2469,16 +1276,44 @@ const STYLES = `
   .panel-actions { border-top: 1px solid var(--hexkit-border); display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px 14px; }
   .secondary-button { background: transparent; border: 1px solid var(--hexkit-border); border-radius: 8px; color: var(--hexkit-muted); font-size: 11px; padding: 7px 10px; }
   .secondary-button:hover, .secondary-button:focus-visible { background: var(--hexkit-surface); color: var(--hexkit-text); outline: none; }
-  .settings-panel { border-top: 1px solid var(--hexkit-border); padding-bottom: 14px; max-height: 400px; overflow: auto; }
+
+  /* Bell curve  */
+  .bell-curve-container { display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 0 12px 11px; }
+  .bell-legend { display: flex; flex-wrap: wrap; gap: 12px; padding: 4px 0; font-size: 10px; color: var(--hexkit-muted); }
+  .bell-legend-item { display: flex; align-items: center; gap: 4px; }
+  .bell-legend-color { width: 16px; height: 8px; border-radius: 2px; }
+  .bell-legend-color.observed { background: var(--hexkit-accent); }
+  .bell-legend-color.expected { background: var(--hexkit-text); opacity: 0.65; }
+  .bell-legend-color.above { background: #42ae72; }
+  .bell-legend-color.average { background: var(--hexkit-accent); }
+  .bell-legend-color.below { background: #dc5f68; }
+  .bell-bars { display: flex; flex-direction: column; gap: 4px; }
+  .bell-bar { display: flex; align-items: center; gap: 8px; height: 22px; }
+  .bell-label { font-weight: 700; font-size: 12px; color: var(--hexkit-text); width: 32px; text-align: right; flex-shrink: 0; padding-right: 8px; }
+  .bell-track { flex: 1; height: 100%; background: var(--hexkit-surface-strong); border-radius: 4px; position: relative; overflow: hidden; min-width: 0; }
+  .bell-fill-observed { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; opacity: 0.95; transition: width 0.3s ease; }
+  .bell-fill-expected { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--hexkit-text); opacity: 0.8; pointer-events: none; z-index: 3; }
+  .bell-value { font-size: 10px; color: var(--hexkit-muted); min-width: 60px; text-align: right; font-variant-numeric: tabular-nums; padding-left: 8px; }
+  .bell-ratio { font-size: 9px; color: var(--hexkit-accent); margin-left: 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+  .settings-panel { border-top: 1px solid var(--hexkit-border); padding-bottom: 14px; max-height: min(420px, 62dvh); overflow: auto; }
   .setting-list { padding: 0 14px; }
   .setting-row { align-items: flex-start; display: flex; gap: 10px; padding: 9px 0; }
   .setting-row input { accent-color: var(--hexkit-accent); flex: 0 0 auto; margin: 3px 0 0; }
-  .setting-row strong, .setting-row small { display: block; }
+  .setting-row > span { flex: 1 1 auto; min-width: 0; }
+  .setting-row strong, .setting-row small { display: block; overflow-wrap: break-word; }
   .setting-row strong { font-size: 12px; }
   .setting-row small { color: var(--hexkit-muted); font-size: 11px; line-height: 1.35; margin-top: 2px; }
   .main-setting { border-bottom: 1px solid var(--hexkit-border); margin: 0 14px; padding: 0 0 10px; }
   .settings-note { color: var(--hexkit-muted); font-size: 10px; margin: 5px 14px 0; }
-  .compact .panel { width: min(300px, calc(100vw - 32px)); }
+  .compact .panel { width: min(300px, calc(100vw - 32px)); font-size: 12px; }
+  .compact .tab-bar { margin: 8px 8px; gap: 2px; }
+  .compact .tab-button { font-size: 10.5px; padding: 5px 0; }
+  .compact .dice-card, .compact .player-luck-card, .compact .current-luck-container, .compact .turn-timer-card, .compact .robber-card, .compact .settings-panel { margin: 0 8px 6px; }
+  .compact .panel-header { padding: 10px 12px 8px; }
+  .compact .summary-card { padding: 8px 10px; }
+  .compact .dice-card, .compact .player-luck-card, .compact .current-luck-container, .compact .turn-timer-card { margin: 0 8px 6px; }
+  .compact .summary-card, .compact .placeholder-card { margin: 0 8px 6px; }
   [data-panel-disabled="true"] .panel { display: none; }
 
   /* Minimized panel state */

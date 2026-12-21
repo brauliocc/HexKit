@@ -16,8 +16,9 @@ const fields: Array<{ key: keyof Settings; label: string; description: string }>
   { key: "showObservedCounts", label: "Show observed counts", description: "Show how many times each sum has appeared across tracked rolls." },
   { key: "showExpectedCounts", label: "Show expected counts", description: "Show expected appearances and theoretical chance for each sum." },
   { key: "showDeviation", label: "Show deviation indicators", description: "Show above-normal, average, or below-normal status and the difference." },
-  { key: "integratedChatPanel", label: "Integrated chat panel", description: "Embed HexKit inside the Colonist chat panel (matches Colonist theme)." },
   { key: "turnTimerEnabled", label: "Turn timer", description: "Track how long each player takes per turn." },
+  { key: "robberTrackingEnabled", label: "Robber tracker", description: "Track steals, robber blocks and resources missed (from game log)." },
+  { key: "debugLogsEnabled", label: "Debug console logs", description: "Log [HexKit] diagnostics to the browser console (on by default while live tracking is verified)." },
 ];
 
 async function render(): Promise<void> {

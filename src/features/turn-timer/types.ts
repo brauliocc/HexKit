@@ -6,13 +6,18 @@ export type TurnTimerEvent = {
   type: TurnTimerEventType;
   timestamp: number;
   turnNumber: number;
+  /** Open-trade waiting time within this turn (end events). */
+  tradeWaitMs?: number;
 };
 
 export type PlayerTurnStats = {
   playerName: string;
   turnsTaken: number;
   totalTimeMs: number;
+  /** Total excluding open-trade waiting. */
+  activeTimeMs: number;
   averageTimeMs: number;
+  averageActiveTimeMs: number;
   minTimeMs: number;
   maxTimeMs: number;
   currentTurnStartTime: number | null;
@@ -27,6 +32,8 @@ export type TurnTimerStats = {
   currentPlayer: string | null;
   currentTurnStartTime: number | null;
   currentTurnNumber: number;
+  currentTradeWaitMs: number;
+  currentTradeOpen: boolean;
 };
 
 export type TurnTimerListener = (stats: TurnTimerStats, event?: TurnTimerEvent) => void;

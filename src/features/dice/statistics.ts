@@ -1,4 +1,5 @@
 import type { DiceStats, DiceStatus, PlayerLuck, RollEvent, SumStat } from "./types";
+import { canonicalPlayerKey, displayPlayerName, isPseudoPlayerName } from "../../shared/player-name";
 
 export const DICE_SUMS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
 export const DICE_WAYS = [1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1] as const;
@@ -49,12 +50,12 @@ export function calculatePlayerLuck(events: readonly RollEvent[], minimumRolls =
   const byPlayer = new Map<string, { name: string; total: number; rolls: number }>();
 
   for (const event of events) {
-    if (!event.playerName) {
+    if (!event.playerName || isPseudoPlayerName(event.playerName)) {
       continue;
     }
 
-    const key = event.playerName.trim().toLocaleLowerCase();
-    const current = byPlayer.get(key) ?? { name: event.playerName.trim(), total: 0, rolls: 0 };
+    const key = canonicalPlayerKey(event.playerName);
+    const current = byPlayer.get(key) ?? { name: displayPlayerName(event.playerName), total: 0, rolls: 0 };
     current.total += event.total;
     current.rolls += 1;
     byPlayer.set(key, current);
@@ -87,4 +88,16 @@ export function classifyStatus(zScore: number): DiceStatus {
     return "below";
   }
   return "average";
+}
+
+/**
+ * Deviation ratio matching Colonist Buddy's display: observed percent
+ * divided by expected percent rounded to one decimal (e.g. roll 12,
+ * count 1 at 16 rolls: 6.25% / 2.8% = 2.23, vs exact 2.25).
+ */
+export function deviationRatio(observed: number, rollCount: number, probability: number): number | null {
+  if (rollCount <= 0 || probability <= 0) return null;
+  const observedPct = (observed / rollCount) * 100;
+  const expectedPct = Math.round(probability * 1000) / 10;
+  return expectedPct > 0 ? observedPct / expectedPct : null;
 }

@@ -2,100 +2,62 @@ import { FullscreenController } from "../features/fullscreen/controller";
 import { DiceTracker } from "../features/dice/tracker";
 import { TradeObserver } from "../features/trades/observer";
 import { TurnTimerTracker } from "../features/turn-timer";
-import { AutoRollTracker } from "../features/auto-roll";
+import { RobberTracker } from "../features/robber/tracker";
+import { AutoRollTracker, getCurrentUserName } from "../features/auto-roll";
+import { setLocalPlayerName, getLocalPlayerName } from "../shared/player-name";
 import type { DiceStats } from "../features/dice/types";
 import type { TurnTimerStats } from "../features/turn-timer/types";
-import type { AutoRollStats } from "../features/auto-roll/types";
 import { loadSettings, sanitizeSettings, saveSettings, subscribeToSettings, type Settings } from "../shared/settings";
 import { findDiceHistoryRoot, findGameEndSignal, hasVisibleGameEndText } from "./dom-discovery";
-import { HexKitOverlay, IntegratedChatPanel } from "./ui/overlay";
+import { HexKitOverlay } from "./ui/overlay";
+import { detectPromptState } from "../shared/prompt";
+import { isTypingTarget, shouldOverrideFullscreenKey } from "../shared/keyboard";
+import { hexkitLog, setDebugLogsEnabled } from "../shared/debug";
 
 const SUPPORTED_HOSTS = new Set(["colonist.io", "www.colonist.io"]);
 
 async function start(): Promise<void> {
-  console.debug("[HexKit] Content script starting on", window.location.hostname);
   if (!SUPPORTED_HOSTS.has(window.location.hostname) || document.getElementById("hexkit-overlay-host")) {
-    console.debug("[HexKit] Early exit: unsupported host or already loaded");
     return;
   }
 
   const initialSettings = await loadSettings();
   let settings: Settings = initialSettings;
+  setDebugLogsEnabled(settings.debugLogsEnabled);
+  hexkitLog("INIT", "HexKit content script started", {
+    robberTrackingEnabled: settings.robberTrackingEnabled,
+    turnTimerEnabled: settings.turnTimerEnabled,
+    autoRejectTrades: settings.autoRejectTrades,
+    autoRollDice: settings.autoRollDice,
+  });
   let tracker: DiceTracker | null = null;
   let turnTimerTracker: TurnTimerTracker | null = null;
+  let robberTracker: RobberTracker | null = null;
   let autoRollTracker: AutoRollTracker | null = null;
   let tradeObserver: TradeObserver | null = null;
   let latestStats: DiceStats | null = null;
   let finalized = false;
   const fullscreen = new FullscreenController();
 
-  // Integrated chat panel (optional)
-  let integratedPanel: IntegratedChatPanel | null = null;
-  const maybeMountIntegratedPanel = (): void => {
-    if (settings.integratedChatPanel && !integratedPanel) {
-      integratedPanel = new IntegratedChatPanel(settings, async (patch) => {
-        settings = await saveSettings(patch);
-        overlay.update(settings);
-        integratedPanel?.update(settings);
-      },
-      () => {
-        tracker?.reset();
-        latestStats = null;
-        finalized = false;
-        overlay.setPlayerLuck([], false);
-        overlay.setStatus("Current-game dice data was reset.");
-        integratedPanel?.setPlayerLuck([], false);
-        integratedPanel?.setStatus("Current-game dice data was reset.");
-      },
-      () => {
-        finalized = true;
-        overlay.setPlayerLuck(latestStats?.players ?? []);
-        overlay.setStatus(latestStats ? "Game finalized. Player luck is based on recorded rolls." : "No dice rolls were recorded for this game.");
-        integratedPanel?.setPlayerLuck(latestStats?.players ?? []);
-        integratedPanel?.setStatus(latestStats ? "Game finalized. Player luck is based on recorded rolls." : "No dice rolls were recorded for this game.");
-      },
-      () => {
-        if (!settings.fullscreenEnabled) {
-          overlay.setStatus("Fullscreen is disabled in settings.");
-          integratedPanel?.setStatus("Fullscreen is disabled in settings.");
-          return;
-        }
-
-        void fullscreen.toggle().catch((error: unknown) => {
-          const message = error instanceof Error ? error.message : "Fullscreen could not be enabled.";
-          overlay.setStatus(message);
-          integratedPanel?.setStatus(message);
-        });
-      });
-      integratedPanel.mount();
-      console.debug("[HexKit] Integrated chat panel mounted");
-    } else if (!settings.integratedChatPanel && integratedPanel) {
-      integratedPanel.unmount();
-      integratedPanel = null;
-      console.debug("[HexKit] Integrated chat panel unmounted");
-    }
-  };
-
   const overlay = new HexKitOverlay(settings, async (patch) => {
     settings = await saveSettings(patch);
+    setDebugLogsEnabled(settings.debugLogsEnabled);
     overlay.update(settings);
-    integratedPanel?.update(settings);
+    scheduleDiscovery();
   },
   () => {
     tracker?.reset();
+    turnTimerTracker?.reset();
+    robberTracker?.reset();
     latestStats = null;
     finalized = false;
     overlay.setPlayerLuck([], false);
-    overlay.setStatus("Current-game dice data was reset.");
-    integratedPanel?.setPlayerLuck([], false);
-    integratedPanel?.setStatus("Current-game dice data was reset.");
+    overlay.setStatus("HexKit dice data was reset. (Colonist/other extensions\u2019 dice widgets are separate and unchanged.)");
   },
   () => {
     finalized = true;
     overlay.setPlayerLuck(latestStats?.players ?? []);
     overlay.setStatus(latestStats ? "Game finalized. Player luck is based on recorded rolls." : "No dice rolls were recorded for this game.");
-    integratedPanel?.setPlayerLuck(latestStats?.players ?? []);
-    integratedPanel?.setStatus(latestStats ? "Game finalized. Player luck is based on recorded rolls." : "No dice rolls were recorded for this game.");
   },
   () => {
     if (!settings.fullscreenEnabled) {
@@ -111,18 +73,37 @@ async function start(): Promise<void> {
 
   fullscreen.setListener((active) => {
     overlay.setFullscreenState(active);
-    integratedPanel?.setFullscreenState(active);
   });
   overlay.mount();
   overlay.setFullscreenState(fullscreen.isActive());
-  maybeMountIntegratedPanel();
   const handleFullscreenChange = (): void => fullscreen.handleFullscreenChange();
   document.addEventListener("fullscreenchange", handleFullscreenChange);
 
+  // F key override: Colonist maps F to its member-paywall fullscreen.
+  // Active only when both fullscreen control and override are enabled
+  // (same semantics as overriding Colonist's fullscreen button).
+  const handleFullscreenKey = (event: KeyboardEvent): void => {
+    if (!settings.fullscreenEnabled || !settings.overrideFullscreenButton) return;
+    if (!shouldOverrideFullscreenKey(event, isTypingTarget(event.target))) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void fullscreen.toggle()
+      .then(() => overlay.setStatus(document.fullscreenElement ? "Fullscreen on (F)." : "Fullscreen off (F)."))
+      .catch((error: unknown) => {
+        overlay.setStatus(error instanceof Error ? error.message : "Fullscreen could not be enabled.");
+      });
+  };
+  document.addEventListener("keydown", handleFullscreenKey, true);
+
   let trackedRoot: HTMLElement | null = null;
+  let trackedGameUrl = "";
+  let savedRollEvents: readonly import("../features/dice/types").RollEvent[] = [];
   let discoveryTimer: number | undefined;
 
   const stopTracker = (): void => {
+    if (tracker && trackedGameUrl === window.location.href) {
+      savedRollEvents = tracker.getEvents();
+    }
     tracker?.stop();
     tracker = null;
     trackedRoot = null;
@@ -153,9 +134,7 @@ async function start(): Promise<void> {
     }
 
     tradeObserver = new TradeObserver(document.body, (message, rejected) => {
-      if (rejected) {
-        overlay.setStatus(`Trade auto-rejected. ${message}`);
-      }
+      overlay.setStatus(rejected ? `Trade auto-rejected. ${message}` : message);
     });
     tradeObserver.start();
   };
@@ -170,32 +149,44 @@ async function start(): Promise<void> {
     const historyRoot = findDiceHistoryRoot();
     if (!historyRoot || historyRoot === trackedRoot) {
       if (!historyRoot) {
-        overlay.setStatus("Waiting for a visible dice history.");
-        console.debug("[HexKit] Dice history root not found");
-      } else {
-        console.debug("[HexKit] Dice history root already tracked");
+        overlay.setStatus("Waiting for a game — dice tracking starts when a game feed appears.");
       }
       return;
     }
 
-    console.debug("[HexKit] Attaching dice tracker to history root", historyRoot);
+    if (tracker && trackedGameUrl === window.location.href) {
+      // Same game, feed DOM was rebuilt (e.g. chat expanded): keep every
+      // recorded roll. Creating a fresh tracker here rescanned only the
+      // visible virtualized rows and lost data live (8 rolls -> 2).
+      trackedRoot = historyRoot;
+      tracker.retarget(historyRoot);
+      overlay.setStatus("Tracking dice rolls in this game.");
+      return;
+    }
+
+    // New game (URL changed): drop the previous game's stats/finalized flag.
     stopTracker();
+    latestStats = null;
+    finalized = false;
+    overlay.setPlayerLuck([], false);
     trackedRoot = historyRoot;
+    if (trackedGameUrl !== window.location.href) {
+      savedRollEvents = [];
+    }
+    trackedGameUrl = window.location.href;
+    overlay.setStatus("Tracking dice rolls in this game.");
     tracker = new DiceTracker(historyRoot, (stats, event) => {
       latestStats = stats;
       overlay.setDiceStats(stats);
-      integratedPanel?.setDiceStats(stats);
-      if (event) {
-        console.debug("[HexKit] New dice event:", event.playerName, event.total, event.dice);
-      }
       if (finalized && settings.playerLuckEnabled) {
         overlay.setPlayerLuck(stats.players, true);
-        integratedPanel?.setPlayerLuck(stats.players, true);
       } else if (!finalized && settings.playerLuckEnabled) {
         overlay.setPlayerLuck(stats.players, false);
-        integratedPanel?.setPlayerLuck(stats.players, false);
       }
     });
+    if (savedRollEvents.length > 0 && trackedGameUrl === window.location.href) {
+      tracker.seed(savedRollEvents);
+    }
     tracker.start();
   };
 
@@ -211,9 +202,28 @@ async function start(): Promise<void> {
     // Use document.body as the root to observe for turn changes
     turnTimerTracker = new TurnTimerTracker(document.body, (stats: TurnTimerStats) => {
       overlay.setTurnTimerStats(stats);
-      integratedPanel?.setTurnTimerStats?.(stats);
     });
     turnTimerTracker.start();
+  };
+
+  // Robber tracker has its own lifecycle. It was previously created only
+  // inside attachTurnTimer(), so disabling the turn timer (or enabling
+  // robber tracking after the timer started) meant it never ran at all.
+  const attachRobber = (): void => {
+    if (!settings.robberTrackingEnabled) {
+      if (robberTracker) {
+        robberTracker.stop();
+        robberTracker = null;
+        overlay.setRobberStats([]);
+      }
+      return;
+    }
+    if (robberTracker) return;
+    robberTracker = new RobberTracker(
+      () => findDiceHistoryRoot() ?? document.body,
+      (stats) => overlay.setRobberStats(stats),
+    );
+    robberTracker.start();
   };
 
   const attachAutoRoll = (): void => {
@@ -227,7 +237,9 @@ async function start(): Promise<void> {
 
     // Use document.body as the root to observe for turn changes
     autoRollTracker = new AutoRollTracker(document.body, (event) => {
-      if (event.type === "rolled") {
+      if (event.type === "held-dev-card") {
+        overlay.setStatus(event.message ?? "Auto-roll held: development card in hand.");
+      } else if (event.type === "rolled") {
         overlay.setStatus(`Auto-rolled dice for ${event.playerName}`);
       } else if (event.type === "error") {
         overlay.setStatus(`Auto-roll error: ${event.message}`);
@@ -244,12 +256,22 @@ async function start(): Promise<void> {
     const signal = findGameEndSignal();
     const text = hasVisibleGameEndText();
     if (signal || text) {
-      console.debug("[HexKit] Game end detected - signal:", !!signal, "text:", !!text);
       finalized = true;
       overlay.setPlayerLuck(latestStats?.players ?? [], true);
       overlay.setStatus("Game ended. Player luck is based on recorded rolls.");
-      integratedPanel?.setPlayerLuck(latestStats?.players ?? [], true);
-      integratedPanel?.setStatus("Game ended. Player luck is based on recorded rolls.");
+    }
+  };
+
+  // Log rows call the local player "You" while other rows use the real
+  // username; register it so canonical names merge the two (no phantom
+  // "You" row). Re-checked on discovery: the username element may only
+  // appear once a game loads.
+  const refreshLocalPlayerName = (): void => {
+    if (!document.body) return;
+    const name = getCurrentUserName(document.body);
+    if (name && name !== getLocalPlayerName()) {
+      setLocalPlayerName(name);
+      hexkitLog("INIT", `local player is ${getLocalPlayerName()} (log rows saying "You" map to this name)`);
     }
   };
 
@@ -259,25 +281,32 @@ async function start(): Promise<void> {
     }
     discoveryTimer = window.setTimeout(() => {
       discoveryTimer = undefined;
+      // Chat expansion rebuilds chat DOM (header removed, textbox appears):
+      // retry discovery on mutation.
+      refreshLocalPlayerName();
+      const promptState = document.body ? detectPromptState(document.body) : null;
+      if (promptState) overlay.setSummaryState(promptState);
       attachTracker();
       attachTurnTimer();
+      attachRobber();
       attachAutoRoll();
       attachTradeObserver();
       maybeFinalizeGame();
     }, 150);
   };
 
+  refreshLocalPlayerName();
   attachTracker();
   attachTurnTimer();
+  attachRobber();
   attachAutoRoll();
   attachTradeObserver();
   maybeFinalizeGame();
 
   const unsubscribe = subscribeToSettings((changedSettings) => {
     settings = sanitizeSettings({ ...settings, ...changedSettings });
+    setDebugLogsEnabled(settings.debugLogsEnabled);
     overlay.update(settings);
-    integratedPanel?.update(settings);
-    maybeMountIntegratedPanel();
     scheduleDiscovery();
   });
 
@@ -287,7 +316,14 @@ async function start(): Promise<void> {
     themeObserver.observe(document.body, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
   }
 
-  const discoveryObserver = new MutationObserver(() => scheduleDiscovery());
+  const discoveryObserver = new MutationObserver((mutations) => {
+    const external = mutations.some(
+      (mutation) => !(mutation.target as Element).closest?.("#hexkit-overlay-host"),
+    );
+    if (external) {
+      scheduleDiscovery();
+    }
+  });
   if (document.body) {
     discoveryObserver.observe(document.body, { childList: true, subtree: true });
   }
@@ -296,10 +332,12 @@ async function start(): Promise<void> {
     unsubscribe();
     stopTracker();
     stopTurnTimerTracker();
+    robberTracker?.stop();
+    robberTracker = null;
     stopAutoRollTracker();
     stopTradeObserver();
-    integratedPanel?.unmount();
     document.removeEventListener("fullscreenchange", handleFullscreenChange);
+    document.removeEventListener("keydown", handleFullscreenKey, true);
     themeObserver.disconnect();
     discoveryObserver.disconnect();
   }, { once: true });

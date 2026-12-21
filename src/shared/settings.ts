@@ -12,11 +12,13 @@ export type Settings = {
   showObservedCounts: boolean;
   showExpectedCounts: boolean;
   showDeviation: boolean;
-  integratedChatPanel: boolean;
   turnTimerEnabled: boolean;
+  robberTrackingEnabled: boolean;
+  debugLogsEnabled: boolean;
   panelX: number;
   panelY: number;
   panelMinimized: boolean;
+  panelTab: string;
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -31,11 +33,13 @@ export const DEFAULT_SETTINGS: Settings = {
   showObservedCounts: true,
   showExpectedCounts: true,
   showDeviation: true,
-  integratedChatPanel: false,
   turnTimerEnabled: true,
+  robberTrackingEnabled: true,
+  debugLogsEnabled: true,
   panelX: -1, // -1 means not set (auto-position)
   panelY: -1,
   panelMinimized: false,
+  panelTab: "dice",
 };
 
 const BOOLEAN_KEYS: Array<keyof Settings> = [
@@ -50,8 +54,9 @@ const BOOLEAN_KEYS: Array<keyof Settings> = [
   "showObservedCounts",
   "showExpectedCounts",
   "showDeviation",
-  "integratedChatPanel",
   "turnTimerEnabled",
+  "robberTrackingEnabled",
+  "debugLogsEnabled",
   "panelMinimized",
 ];
 
@@ -64,6 +69,9 @@ export function sanitizeSettings(value: unknown): Settings {
   const candidate = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
   const settings = { ...DEFAULT_SETTINGS };
 
+  if (typeof candidate.panelTab === "string" && ["dice","players","timer","robber","settings"].includes(candidate.panelTab)) {
+    settings.panelTab = candidate.panelTab;
+  }
   for (const key of BOOLEAN_KEYS) {
     const value = candidate[key];
     if (typeof value === "boolean") {
@@ -131,9 +139,18 @@ export function subscribeToSettings(listener: (settings: Partial<Settings>) => v
     }
 
     const patch: Partial<Settings> = {};
+    if (typeof changes.panelTab?.newValue === "string") patch.panelTab = changes.panelTab.newValue;
     for (const key of BOOLEAN_KEYS) {
       const change = changes[key];
       if (change && typeof change.newValue === "boolean") {
+        (patch as Record<string, unknown>)[key] = change.newValue;
+      }
+    }
+    // Panel position lives in NUMBER_KEYS; without forwarding these, an
+    // options-page "Reset defaults" never moves an already-open panel.
+    for (const key of NUMBER_KEYS) {
+      const change = changes[key];
+      if (change && typeof change.newValue === "number" && Number.isFinite(change.newValue)) {
         (patch as Record<string, unknown>)[key] = change.newValue;
       }
     }

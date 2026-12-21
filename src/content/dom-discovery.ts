@@ -16,40 +16,43 @@ const HISTORY_SELECTORS = [
 
 const ROLL_HINT = /\b(?:rolled|rolls|roll)\b/i;
 
+// Elements that can never be a dice-history container. Without this filter the
+// fallback happily attached the tracker to a random <button> on the homepage
+// (its class contained "chat"), so the panel claimed discovery had succeeded
+// on pages with no game at all.
+const NON_CONTAINER_TAGS = new Set(["BUTTON", "INPUT", "A", "SELECT", "TEXTAREA", "IMG", "SVG"]);
+
 export function findDiceHistoryRoot(documentRoot: ParentNode = document): HTMLElement | null {
   const chatToggle = documentRoot.querySelector<HTMLElement>('[data-testid="chat-minimize-toggle"]');
-  if (chatToggle) {
-    console.debug("[HexKit] Found chat minimize toggle", chatToggle);
-  } else {
-    console.debug("[HexKit] Chat minimize toggle not found");
-  }
   let feedRoot = chatToggle?.parentElement?.parentElement ?? null;
   while (feedRoot && !feedRoot.querySelector("[data-index]")) {
     feedRoot = feedRoot.parentElement;
   }
   if (feedRoot) {
-    console.debug("[HexKit] Found feed root via chat toggle", feedRoot);
     return feedRoot;
   }
 
   // Fallback: look for virtualized scroller with [data-index] children
   const virtualScroller = documentRoot.querySelector<HTMLElement>('[class*="virtualScroller" i]');
   if (virtualScroller && virtualScroller.querySelector("[data-index]")) {
-    console.debug("[HexKit] Found feed root via virtualScroller", virtualScroller);
     return virtualScroller;
   }
 
   const candidates = Array.from(documentRoot.querySelectorAll<HTMLElement>(HISTORY_SELECTORS.join(",")))
     .filter((candidate) => candidate.id !== "hexkit-overlay-host")
+    .filter((candidate) => !NON_CONTAINER_TAGS.has(candidate.tagName))
     .sort((left, right) => scoreHistoryRoot(right) - scoreHistoryRoot(left));
 
-  const result = candidates.find((candidate) => scoreHistoryRoot(candidate) > 0) ?? null;
-  if (result) {
-    console.debug("[HexKit] Found feed root via fallback", result);
-  } else {
-    console.debug("[HexKit] No feed root found via fallback");
+  // Require real evidence of a feed (roll text or virtualized rows), not just
+  // a class name that happens to contain "chat"/"log"/"event".
+  return candidates.find((candidate) => hasFeedEvidence(candidate)) ?? null;
+}
+
+function hasFeedEvidence(candidate: HTMLElement): boolean {
+  if (candidate.querySelector("[data-index]")) {
+    return true;
   }
-  return result;
+  return ROLL_HINT.test(candidate.textContent ?? "") && candidate.children.length > 1;
 }
 
 const GAME_END_SELECTORS = [
@@ -65,22 +68,13 @@ const GAME_END_TEXT = /\b(?:game over|game ended|victory|winner|wins the game)\b
 
 export function findGameEndSignal(documentRoot: ParentNode = document): HTMLElement | null {
   const candidates = Array.from(documentRoot.querySelectorAll<HTMLElement>(GAME_END_SELECTORS.join(",")));
-  const result = candidates.find((candidate) => isVisible(candidate)) ?? null;
-  if (result) {
-    console.debug("[HexKit] Game end signal found:", result, "selector:", result.outerHTML.slice(0, 200));
-  }
-  return result;
+  return candidates.find((candidate) => isVisible(candidate)) ?? null;
 }
 
 export function hasVisibleGameEndText(documentRoot: ParentNode = document): boolean {
   // Only check dialogs/alerts, not arbitrary headers
   const elements = Array.from(documentRoot.querySelectorAll<HTMLElement>("[role=\"dialog\"], [role=\"alert\"]"));
-  const result = elements.some((candidate) => isVisible(candidate) && GAME_END_TEXT.test(candidate.textContent ?? ""));
-  if (result) {
-    const match = elements.find((candidate) => isVisible(candidate) && GAME_END_TEXT.test(candidate.textContent ?? ""));
-    console.debug("[HexKit] Game end text found:", match?.textContent?.slice(0, 200), "in", match?.tagName);
-  }
-  return result;
+  return elements.some((candidate) => isVisible(candidate) && GAME_END_TEXT.test(candidate.textContent ?? ""));
 }
 
 function isVisible(element: HTMLElement): boolean {

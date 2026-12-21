@@ -13,6 +13,10 @@ function copyManifest(): Plugin {
 }
 
 export default defineConfig({
+  // public/ holds source artwork (incl. a 573KB icon.jpeg); copying it into
+  // dist/ bloats the extension. Icons are copied explicitly by copyManifest.
+  publicDir: false,
+  define: { __HEXKIT_BUILD__: JSON.stringify(new Date().toISOString().slice(0, 16).replace("T", " ")) },
   plugins: [copyManifest()],
   build: {
     emptyOutDir: true,

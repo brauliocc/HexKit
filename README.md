@@ -13,9 +13,8 @@ A Chrome and Edge Manifest V3 extension for quality-of-life improvements on Colo
 - **Theme-Aware**: Matches Colonist's light/dark theme via CSS variables
 - **Shadow DOM**: Style isolation prevents conflicts with Colonist UI
 
-### Integrated Chat Panel (IntegratedChatPanel)
-- **Replaces Colonist Chat UI**: Mounts inside Colonist's chat container, hides virtual scroller and input
-- **Chat/Dice Tab Switching**: Toggle between chat messages and dice statistics
+- **Embeds in Colonist Chat UI**: Mounts inside Colonist's chat container and hides the virtual scroller; Colonist's chat input stays visible and usable below the panel
+- **Chat/Dice/Turn Timer Tab Switching**: Toggle between chat messages, dice statistics, and turn timing
 - **Chat Message Sync**: MutationObserver watches `[data-index]` items in virtual scroller/container
 - **Periodic Re-sync**: 2-second interval catches lazy-loaded virtualized messages
 - **Dice Statistics**: Table, Bars, Numbers, and Bell Curve (horizontal) views
@@ -34,6 +33,13 @@ A Chrome and Edge Manifest V3 extension for quality-of-life improvements on Colo
 - **Override Colonist Button**: Optional setting to intercept Colonist's fullscreen button (capture phase)
 - **Fail-Safe**: Only activates when `overrideFullscreenButton` setting is enabled
 - **Preserves Member Popup**: Default behavior shows Colonist's "no ads become member" popup
+
+### Turn Timer
+- **Per-Turn Timing**: Time from a player's turn start until the next player becomes active; the current turn updates live
+- **Stats Table**: Turns taken, average, total, min, and max time per player
+
+### Auto-Roll Dice (Disabled by Default)
+- **Automatic Roll**: Clicks Colonist's roll button when it becomes your turn (2s cooldown, never rolls for other players)
 
 ### Auto-Reject Trades (Disabled by Default)
 - **Conservative Policy**: Only rejects when requested resources are unavailable (fail-closed)
@@ -58,28 +64,35 @@ src/
 │   ├── index.ts                 # Main entry point, coordinates all features
 │   ├── dom-discovery.ts         # Finds dice history, chat container, game end signals
 │   └── ui/
-│       └── overlay.ts           # HexKitOverlay & IntegratedChatPanel (main UI)
 ├── features/
 │   ├── dice/
 │   │   ├── tracker.ts           # DiceTracker with MutationObserver
 │   │   ├── parser.ts            # Parses roll text and dice images
-│   │   ├── types.ts             # DiceStats, DiceStatus, PlayerLuck types
-│   │   └── policy.ts            # Z-score classification logic
+│   │   ├── statistics.ts        # 2d6 distribution, player luck, z-scores
+│   │   └── types.ts             # DiceStats, DiceStatus, PlayerLuck types
 │   ├── trades/
 │   │   ├── observer.ts          # TradeObserver watches for trade elements
 │   │   ├── parser.ts            # Parses trade DOM (requested/offered/inventory)
 │   │   ├── types.ts             # TradeOffer, ResourceMap types
 │   │   └── policy.ts            # Auto-reject evaluation logic
-│   └── fullscreen/
-│       └── controller.ts        # FullscreenController using native API
+│   ├── fullscreen/
+│   │   └── controller.ts        # FullscreenController using native API
+│   ├── turn-timer/
+│   │   ├── tracker.ts           # Watches the active-player indicator
+│   │   ├── parser.ts            # Finds the active player in the DOM
+│   │   ├── statistics.ts        # Per-player turn time aggregation
+│   │   └── types.ts             # TurnTimerStats types
+│   └── auto-roll/
+│       ├── tracker.ts           # Clicks roll on your turn (cooldown-guarded)
+│       ├── parser.ts            # Finds roll button / current user / turn state
+│       └── types.ts             # AutoRollEvent types
 ├── shared/
 │   └── settings.ts              # Settings schema, storage, sanitization
-├── options/
-│   ├── main.ts                  # Options page UI
-│   └── styles.css               # Options page styles
-├── icons/                       # Extension icons (16, 32, 48, 128)
-└── background/
-    └── index.ts                 # Service worker (minimal)
+└── options/
+    ├── main.ts                  # Options page UI
+    └── styles.css               # Options page styles
+public/
+└── icons/                       # Extension icons (16, 32, 48, 128)
 ```
 
 ## Settings Schema
@@ -89,20 +102,19 @@ type Settings = {
   // Core features
   panelEnabled: boolean;           // Show main floating panel
   diceTrackingEnabled: boolean;    // Track dice rolls
-  endGameLuckEnabled: boolean;     // Show end-game player luck
+  playerLuckEnabled: boolean;      // Show player luck (live + end-game)
   fullscreenEnabled: boolean;      // Enable fullscreen control
   overrideFullscreenButton: boolean; // Intercept Colonist's fullscreen button
   autoRejectTrades: boolean;       // Auto-reject unavailable trades
+  autoRollDice: boolean;           // Auto-roll on your turn
   compactMode: boolean;            // Smaller panel footprint
   
   // Dice display options
   showObservedCounts: boolean;
   showExpectedCounts: boolean;
   showDeviation: boolean;
-  showPlayerLuck: boolean;
   
-  // Integrated chat panel
-  integratedChatPanel: boolean;    // Embed in Colonist chat UI
+  turnTimerEnabled: boolean;       // Track per-turn time
   
   // Panel position persistence
   panelX: number;                  // -1 = auto (default)
@@ -129,9 +141,9 @@ fullScreenButton, FullScreenButton, fullscreen-button, data-testid*="fullscreen"
 ```
 
 ### Dice Parsing
-- **Text**: `Rolled a 7 (4 + 3)` or `Player rolled 8`
+- **Text**: `Player rolled 7 (3 + 4)`, `Player rolled a 9`, or dice-image entries. Chat messages that merely mention a roll (e.g. `Bob: I rolled a 7 yesterday`) are not counted.
 - **Images**: `img[alt^="dice_"]` with alt like `dice_1`, `dice_6`
-- **Deduplication**: By timestamp + player + total + dice combination
+- **Deduplication**: By feed-entry identity (`data-index`/element), so identical rolls by the same player still count separately; reset keeps the seen-set so history is not recounted
 
 ### Bell Curve (Horizontal) - Dataviz Compliant
 - Bars ≤ 24px thick, 4px rounded data-ends anchored to baseline
@@ -142,7 +154,7 @@ fullScreenButton, FullScreenButton, fullscreen-button, data-testid*="fullscreen"
 
 ### Shadow DOM Theme Variables
 ```css
-:host([data-theme="light"]) .root.integrated {
+:host([data-theme="light"]) .root {
   --colonist-bg: #fbfcff;
   --colonist-surface: #f2f5fa;
   --colonist-surface-strong: #e8edf5;
@@ -156,7 +168,7 @@ fullScreenButton, FullScreenButton, fullscreen-button, data-testid*="fullscreen"
   --colonist-red: #cf4449;
   --colonist-green: #4a9b4a;
 }
-:host([data-theme="dark"]) .root.integrated {
+:host([data-theme="dark"]) .root {
   --colonist-bg: #18202b;
   --colonist-surface: #202a38;
   --colonist-surface-strong: #293548;
@@ -213,7 +225,7 @@ fullScreenButton, FullScreenButton, fullscreen-button, data-testid*="fullscreen"
 
 ## Manual Validation Checklist
 
-1. **Build**: `npm run check` (type-check + lint + test + build)
+1. **Build**: `npm run check` (typecheck + test + build; there is no lint script)
 2. **Load**: Unpacked extension in Chrome/Edge from `dist/`
 3. **Main Panel**:
    - Click HK icon → panel opens
@@ -221,9 +233,7 @@ fullScreenButton, FullScreenButton, fullscreen-button, data-testid*="fullscreen"
    - Click minimize (—) → content hides, button becomes □
    - Click expand (□) → content shows, button becomes —
    - Settings → "Reset panel position" → returns to top-right
-4. **Integrated Chat Panel**:
-   - Settings → enable "Integrated chat panel"
-   - Panel mounts inside Colonist chat, replaces virtual scroller
+   - Panel mounts inside Colonist chat above the chat input (input stays usable); on pages without a chat container it waits instead of mounting to the page body
    - Chat tab shows messages, scrollable
    - Dice tab shows statistics, all views scrollable
    - Switch tabs → content updates
@@ -236,7 +246,10 @@ fullScreenButton, FullScreenButton, fullscreen-button, data-testid*="fullscreen"
    - Default: Colonist button shows "no ads become member" popup
    - Enable "Override fullscreen button" → Colonist button triggers native fullscreen
    - Disable → reverts to Colonist behavior
-7. **Auto-Reject Trades** (keep disabled until verified):
+7. **Turn Timer / Auto-Roll**:
+   - Turn timer current player and elapsed time update live; completed turns appear in the table
+   - Enable "Auto-roll dice" → dice roll automatically only on your turn
+8. **Auto-Reject Trades** (keep disabled until verified):
    - Enable "Auto-reject trades"
    - Receive trade where you lack requested resources
    - Trade auto-rejected, status shows message
@@ -249,7 +262,6 @@ HexKit only requests `storage` and access to supported Colonist.io hostnames (`c
 ## Troubleshooting
 
 ### Chat not loading messages
-- Check console for `[HexKit] Found chat container` and virtual scroller/container logs
 - Virtual scroller may use different class names - update `COLONIST_CHAT_SELECTORS`
 - Periodic sync (2s) should catch lazy-loaded messages
 
@@ -263,7 +275,6 @@ HexKit only requests `storage` and access to supported Colonist.io hostnames (`c
 
 ### Auto-reject not working
 - Verify `autoRejectTrades` setting is true
-- Check console for `[HexKit]` trade observer logs
 - Trade selectors in parser.ts may need update for Colonist version
 
 ### Panel position not saving
@@ -274,11 +285,10 @@ HexKit only requests `storage` and access to supported Colonist.io hostnames (`c
 
 When continuing work:
 1. Run `npm test` and `npm run build` to verify current state
-2. Check `src/content/ui/overlay.ts` for IntegratedChatPanel and HexKitOverlay
 3. Check `src/features/trades/parser.ts` for trade selectors
 4. Check `src/shared/settings.ts` for settings schema
 5. Colonist DOM changes frequently - always verify selectors against live game
-6. Use `console.debug("[HexKit] ...")` for debugging - visible in DevTools
+6. Do not ship `console.debug` logging - it flooded the page console (hundreds of lines per game); debug locally and remove before committing
 
 ## Scripts
 
@@ -286,8 +296,7 @@ When continuing work:
 {
   "dev": "vite build --watch",
   "build": "vite build && vite build --config vite.options.config.ts",
-  "check": "npm run lint && npm run typecheck && npm test && npm run build",
-  "lint": "eslint src tests --ext .ts",
+  "check": "npm run typecheck && npm test && npm run build",
   "typecheck": "tsc --noEmit",
   "test": "vitest run"
 }
