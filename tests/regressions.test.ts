@@ -931,3 +931,33 @@ describe("Dec 21 game7961: decline retry cap, Sevens row, stale trade status", (
     expect(stats.sums.find((s) => s.total === 7)?.observed).toBe(2);
   });
 });
+
+import { isPseudoPlayerName } from "../src/shared/player-name";
+
+describe("Dec 21 build 20:35: 🎲 Sevens robber row", () => {
+  it("emoji-prefixed statistic label is pseudo at every seeding layer", () => {
+    expect(isPseudoPlayerName("🎲 Sevens")).toBe(true);
+    expect(isPseudoPlayerName("🎲Sevens")).toBe(true);
+    expect(isPseudoPlayerName("Sevens")).toBe(true);
+    expect(isPseudoPlayerName("SevensFan")).toBe(false);
+    expect(isPseudoPlayerName("Aldous")).toBe(false);
+    const names = playerNamesFromRowTexts([
+      "🎲 Sevens rolled dice_3 dice_4",
+      "Aldous rolled dice_3 dice_4",
+      "Nishi got Lumber",
+    ]);
+    expect(names).not.toContain("🎲 Sevens");
+    expect(names).toEqual(expect.arrayContaining(["Aldous", "Nishi"]));
+    const robber = calculateRobberStats([], ["🎲 Sevens", "Aldous", "Andrew231", "Nishi", "Platas"]);
+    expect(robber.map((s) => s.playerName)).toEqual(["Aldous", "Andrew231", "Nishi", "Platas"]);
+  });
+  it("sevens summary count still correct; luck excludes the label", () => {
+    const stats = calculateDiceStats([
+      { playerName: "🎲 Sevens", total: 7, dice: [3, 4] },
+      { playerName: "Aldous", total: 7, dice: [2, 5] },
+      { playerName: "Aldous", total: 8, dice: [4, 4] },
+    ] as never);
+    expect(stats.sums.find((s) => s.total === 7)?.observed).toBe(2);
+    expect(stats.players.map((p) => p.playerName)).toEqual(["Aldous"]);
+  });
+});

@@ -1,5 +1,5 @@
 import type { DiceStats, DiceStatus, PlayerLuck, RollEvent, SumStat } from "./types";
-import { canonicalPlayerKey, displayPlayerName } from "../../shared/player-name";
+import { canonicalPlayerKey, displayPlayerName, isPseudoPlayerName } from "../../shared/player-name";
 
 export const DICE_SUMS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
 export const DICE_WAYS = [1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1] as const;
@@ -50,7 +50,7 @@ export function calculatePlayerLuck(events: readonly RollEvent[], minimumRolls =
   const byPlayer = new Map<string, { name: string; total: number; rolls: number }>();
 
   for (const event of events) {
-    if (!event.playerName) {
+    if (!event.playerName || isPseudoPlayerName(event.playerName)) {
       continue;
     }
 

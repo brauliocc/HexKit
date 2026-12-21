@@ -1,5 +1,5 @@
 import type { TurnTimerEvent, TurnTimerStats, PlayerTurnStats } from "./types";
-import { canonicalPlayerKey, displayPlayerName } from "../../shared/player-name";
+import { canonicalPlayerKey, displayPlayerName, isPseudoPlayerName } from "../../shared/player-name";
 
 const MS_TO_SECONDS = 1000;
 
@@ -20,6 +20,7 @@ export function calculateTurnTimerStats(
   const playerEvents = new Map<string, TurnTimerEvent[]>();
   const displayNames = new Map<string, string>();
   for (const event of events) {
+    if (isPseudoPlayerName(event.playerName)) continue;
     const key = canonicalPlayerKey(event.playerName);
     displayNames.set(key, displayPlayerName(event.playerName));
     const list = playerEvents.get(key) ?? [];

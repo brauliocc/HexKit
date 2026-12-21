@@ -49,3 +49,22 @@ export function displayPlayerName(name: string): string {
 export function canonicalPlayerKey(name: string): string {
   return displayPlayerName(name).toLocaleLowerCase();
 }
+
+/**
+ * Statistic labels that leak into player lists from other widgets / DOM
+ * scans — live Dec 21 build 20:35 the Robber table showed a
+ * "🎲 Sevens 0/0/0" row: the previous filter compared the raw name to
+ * "sevens", so the emoji prefix slipped through whichever seeding path
+ * (robber feed names, overlay known-players from luck/timer) supplied it.
+ * Strip leading emoji/symbols before comparing, and match the exact
+ * statistic-label pattern so a human named e.g. "SevensFan" is untouched.
+ * (A human literally named "Sevens" remains collateral, as before.)
+ */
+export function isPseudoPlayerName(name: string): boolean {
+  const normalized = displayPlayerName(name)
+    .replace(/^[^\p{L}\p{N}]+/u, "")
+    .replace(/[^\p{L}\p{N})]+$/u, "")
+    .trim()
+    .toLocaleLowerCase();
+  return /^(sevens?|dice statistics|robber \(tile\)|the robber|no player( to steal from)?|prob_\d+.*)$/.test(normalized);
+}

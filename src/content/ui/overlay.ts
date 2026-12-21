@@ -5,7 +5,7 @@ import type { PlayerRobberStats } from "../../features/robber/parser";
 import type { TurnTimerStats, PlayerTurnStats } from "../../features/turn-timer/types";
 import { formatDuration, formatDurationPrecise } from "../../features/turn-timer/statistics";
 import type { Settings } from "../../shared/settings";
-import { canonicalPlayerKey, displayPlayerName } from "../../shared/player-name";
+import { canonicalPlayerKey, displayPlayerName, isPseudoPlayerName } from "../../shared/player-name";
 
 export type SettingsPatchHandler = (patch: Partial<Settings>) => void | Promise<void>;
 export type OverlayActionHandler = () => void;
@@ -502,7 +502,7 @@ export class HexKitOverlay {
   }
 
   setPlayerLuck(players: PlayerLuck[], finalized = true): void {
-    for (const p of players) this.knownPlayers.add(p.playerName);
+    for (const p of players) if (!isPseudoPlayerName(p.playerName)) this.knownPlayers.add(p.playerName);
     this.finalized = finalized;
     // End-game luck card (finalized)
     this.playerLuckCard.hidden = true; // merged into single Luck view below
@@ -543,7 +543,7 @@ export class HexKitOverlay {
       this.turnTimerCard.hidden = true;
       return;
     }
-    for (const p of stats.players) this.knownPlayers.add(p.playerName);
+    for (const p of stats.players) if (!isPseudoPlayerName(p.playerName)) this.knownPlayers.add(p.playerName);
     this.turnTimerCard.hidden = this.currentTab !== "timer";
 
     // Current turn display
@@ -599,8 +599,8 @@ export class HexKitOverlay {
     // caller hands us pre-split rows.
     const merged = new Map<string, PlayerRobberStats>();
     for (const p of players) {
-      // Pseudo-rows never render as players (Dec 21 game7961 "Sevens 0/0").
-      if (p.playerName === "Robber (tile)" || canonicalPlayerKey(p.playerName) === "sevens") continue;
+      // Pseudo-rows never render as players ("Sevens 0/0", "🎲 Sevens").
+      if (isPseudoPlayerName(p.playerName)) continue;
       const key = canonicalPlayerKey(p.playerName);
       const existing = merged.get(key);
       if (!existing) merged.set(key, { ...p, playerName: displayPlayerName(p.playerName) });
@@ -612,7 +612,7 @@ export class HexKitOverlay {
       }
     }
     for (const name of this.knownPlayers) {
-      if (canonicalPlayerKey(name) === "sevens") continue;
+      if (isPseudoPlayerName(name)) continue;
       const key = canonicalPlayerKey(name);
       if (!merged.has(key)) {
         merged.set(key, { playerName: displayPlayerName(name), stolenFromTimes: 0, stolenCards: 0, stealsMade: 0, robberMoves: 0, knightsUsed: 0, blocks: 0, resourcesMissed: 0, missedByResource: {} });

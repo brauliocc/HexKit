@@ -2,7 +2,7 @@
  * Robber tracking from the game log stream. Log phrasings verified live
  * Dec 18-21, 2026 (steal / moved Robber to prob_N tile / blocked rows).
  */
-import { canonicalPlayerKey, displayPlayerName } from "../../shared/player-name";
+import { canonicalPlayerKey, displayPlayerName, isPseudoPlayerName } from "../../shared/player-name";
 export type RobberEvent =
   | { kind: "steal"; thief: string; victim: string; cards: number }
   | { kind: "robberMoved"; player: string }
@@ -90,9 +90,9 @@ export function playerNamesFromRowTexts(texts: readonly string[]): string[] {
     if (!m) continue;
     const name = m[1].trim();
     if (!name || name.length > 32 || /[:/]/.test(name)) continue;
-    // Pseudo-players: "Sevens 0/0" appeared as a robber-table row live
-    // (Dec 21 game7961) — sevens are a summary count, not a player.
-    if (/^(prob_|no player|game|the robber|sevens?|dice statistics|robber \(tile\))\b/i.test(name)) continue;
+    // Pseudo-players: "Sevens 0/0" / "🎲 Sevens 0/0/0" appeared as
+    // robber-table rows live (Dec 21) — sevens are a summary count.
+    if (isPseudoPlayerName(name) || /^game\b/i.test(name)) continue;
     names.set(canonicalPlayerKey(name), displayPlayerName(name));
   }
   return [...names.values()];
@@ -116,7 +116,7 @@ export function calculateRobberStats(
     }
     return s;
   };
-  for (const name of seedPlayerNames) get(name);
+  for (const name of seedPlayerNames) if (!isPseudoPlayerName(name)) get(name);
   events.forEach((e, eventIndex) => {
     if (e.kind === "steal") {
       const v = get(e.victim); v.stolenFromTimes += 1; v.stolenCards += e.cards;
