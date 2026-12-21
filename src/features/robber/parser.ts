@@ -52,12 +52,14 @@ export type PlayerRobberStats = {
 export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobberStats[] {
   const by = new Map<string, PlayerRobberStats>();
   const get = (name: string): PlayerRobberStats => {
-    const key = name.trim().toLowerCase();
+    // Log victim "Schick" vs player "botSchick": normalize bot prefix.
+    const key = name.trim().toLowerCase().replace(/^bot(?=[a-z])/, "");
     let s = by.get(key);
     if (!s) {
       s = { playerName: name.trim(), stolenFromTimes: 0, stolenCards: 0, stealsMade: 0, robberMoves: 0, knightsUsed: 0, blocks: 0, resourcesMissed: 0, missedByResource: {} };
       by.set(key, s);
     }
+    if (/^bot/i.test(name.trim()) && !/^bot/i.test(s.playerName)) s.playerName = name.trim();
     return s;
   };
   for (const e of events) {
@@ -87,8 +89,8 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
     get(e.player);
     for (const [resource, count] of Object.entries(e.resources)) {
       const tile = `${e.rollSum} ${resource}`;
-      let tiles = adjacency.get(e.player.toLowerCase());
-      if (!tiles) { tiles = new Map(); adjacency.set(e.player.toLowerCase(), tiles); }
+      let tiles = adjacency.get(e.player.toLowerCase().replace(/^bot(?=[a-z])/, ""));
+      if (!tiles) { tiles = new Map(); adjacency.set(e.player.toLowerCase().replace(/^bot(?=[a-z])/, ""), tiles); }
       tiles.set(tile, Math.max(tiles.get(tile) ?? 0, count));
     }
   }
@@ -112,4 +114,18 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
   return [...by.values()]
     .filter((p) => p.playerName !== "Robber (tile)")
     .sort((a, b) => a.playerName.localeCompare(b.playerName));
+}
+
+/** Row string interleaving text nodes + img alts in DOM order.
+ * Live log: "botBonney moved Robber to" + img[alt=robber] img[alt=prob_5]
+ * img[alt="grain tile"] — textContent alone loses the tile. */
+export function rowTextWithAlts(el: HTMLElement): string {
+  const parts: string[] = [];
+  const walk = (node: Node): void => {
+    if (node.nodeType === Node.TEXT_NODE) parts.push(node.textContent ?? "");
+    else if (node instanceof HTMLImageElement) parts.push(node.alt);
+    else node.childNodes.forEach(walk);
+  };
+  walk(el);
+  return parts.join(" ").replace(/\s+/g, " ").trim();
 }

@@ -339,3 +339,24 @@ describe("robber live sequence Dec 20 (alt text absent from textContent)", () =>
     expect(stats.some((p) => p.playerName === "Andrew231")).toBe(true);
   });
 });
+
+describe("robber bot name normalization", () => {
+  it("Schick victim lands on botSchick row, blocked inferred", () => {
+    const stats = calculateRobberStats([
+      { kind: "production", player: "botSchick", rollSum: 5, resources: { grain: 1 } },
+      { kind: "robberPlaced", player: "botBonney", tile: "5 grain" },
+      { kind: "steal", thief: "botBonney", victim: "Schick", cards: 1 },
+      { kind: "tileBlocked", tile: "5 grain", resource: "grain" },
+    ]);
+    const schick = stats.find((p) => /schick/i.test(p.playerName))!;
+    expect(schick.playerName).toBe("botSchick");
+    expect(schick.stolenCards).toBe(1);
+    expect(schick.blocks).toBe(1);
+    expect(schick.resourcesMissed).toBe(1);
+  });
+  it("parses alt-interleaved row text", () => {
+    expect(parseRobberLogText("botBonney moved Robber robber to prob_5 grain tile")).toEqual(
+      { kind: "robberPlaced", player: "botBonney", tile: "5 grain" });
+    expect(parseRobberLogText("botBonney stole Resource Card from Schick")?.kind).toBe("steal");
+  });
+});

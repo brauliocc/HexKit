@@ -1,4 +1,4 @@
-import { parseRobberLogText, calculateRobberStats, type PlayerRobberStats, type RobberEvent } from "./parser";
+import { parseRobberLogText, calculateRobberStats, rowTextWithAlts, type PlayerRobberStats, type RobberEvent } from "./parser";
 
 /** Append-only log-stream accumulation (virtualized log safe): keep the
  * maximum observed count per event fingerprint, never shrink. */
@@ -42,12 +42,12 @@ export class RobberTracker {
         continue;
       }
       if (el.closest("#hexkit-overlay-host")) continue;
-      const text = (el.textContent ?? "").trim();
-      if (text.length > 120) continue;
+      const text = rowTextWithAlts(el);
+      if (text.length > 160) continue;
       const event = parseRobberLogText(text);
       if (!event) continue;
       // Minimal element only: skip ancestors containing a matching child.
-      if (Array.from(el.children).some((c) => parseRobberLogText((c.textContent ?? "").trim()))) continue;
+      if (Array.from(el.children).some((c) => c instanceof HTMLElement && parseRobberLogText(rowTextWithAlts(c)))) continue;
       const key = JSON.stringify(event);
       const cur = seen.get(key);
       seen.set(key, { event, count: (cur?.count ?? 0) + 1 });

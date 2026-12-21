@@ -43,11 +43,12 @@ export function dispatchSpaceKey(doc: Document = document): void {
     bubbles: true,
     cancelable: true,
   };
-  const target = (doc.activeElement as HTMLElement | null) ?? doc.body;
-  target.dispatchEvent(new KeyboardEvent("keydown", init));
-  target.dispatchEvent(new KeyboardEvent("keyup", init));
-  if (target !== doc.body) {
-    doc.body.dispatchEvent(new KeyboardEvent("keydown", init));
-    doc.body.dispatchEvent(new KeyboardEvent("keyup", init));
-  }
+  // Hub focus breaks Colonist's shortcut handling: blur non-typing focus
+  // and dispatch to body/document (game root), never the hub element.
+  const active = doc.activeElement as HTMLElement | null;
+  if (active && active !== doc.body && !isTypingTarget(active)) active.blur?.();
+  doc.body.dispatchEvent(new KeyboardEvent("keydown", init));
+  doc.body.dispatchEvent(new KeyboardEvent("keyup", init));
+  doc.dispatchEvent(new KeyboardEvent("keydown", init));
+  doc.dispatchEvent(new KeyboardEvent("keyup", init));
 }
