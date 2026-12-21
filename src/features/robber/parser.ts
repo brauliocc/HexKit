@@ -10,6 +10,7 @@ export type RobberEvent =
   | { kind: "robberPlaced"; player: string; tile: string }
   | { kind: "tileBlocked"; tile: string; resource: string | null }
   | { kind: "knight"; player: string }
+  | { kind: "noSteal" }
   | { kind: "production"; player: string; rollSum: number; resources: Record<string, number> };
 
 const RESOURCES = ["lumber", "brick", "wool", "grain", "ore"];
@@ -22,6 +23,7 @@ export function parseRobberLogText(text: string): RobberEvent | null {
   if (m) return { kind: "robberPlaced", player: m[1].trim(), tile: `${m[2] ?? "?"} ${m[3]?.toLowerCase() ?? ""}`.trim() };
   m = t.match(/^(?:prob_)?(\d+)?\s*(lumber|brick|wool|grain|ore)?\s*(?:tile\s+)?is blocked by the Robber/i);
   if (m) return { kind: "tileBlocked", tile: `${m[1] ?? "?"} ${m[2]?.toLowerCase() ?? ""}`.trim(), resource: m[2]?.toLowerCase() ?? null };
+  if (/^no player to steal from/i.test(t)) return { kind: "noSteal" };
   m = t.match(/^(.+?)\s+used Knight/i);
   if (m) return { kind: "knight", player: m[1].trim() };
   m = t.match(/^(.+?)\s+(?:moved|placed)\s+the robber/i);
@@ -68,7 +70,7 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
       get(e.player).robberMoves += 1;
     } else if (e.kind === "knight") {
       get(e.player).knightsUsed += 1;
-    } else if (e.kind === "tileBlocked" || e.kind === "production") {
+    } else if (e.kind === "tileBlocked" || e.kind === "production" || e.kind === "noSteal") {
       // Handled by adjacency inference below.
     } else {
       const v = get(e.victim);
@@ -96,6 +98,16 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
   };
   for (const e of events) {
     if (e.kind === "robberPlaced") robberTile = e.tile;
+    if (e.kind === "steal" && robberTile) {
+      // Steal victim must be adjacent to the tile the robber just moved
+      // to — adjacency evidence even if the victim never produced that
+      // resource on that number in the observed log (Dec 21: Agnola on
+      // 5-grain twice, Blocked/Missed stayed 0). Amount 1 (settlement)
+      // unless production evidence shows a city (bump keeps the max).
+      get(e.victim);
+      bump(unblocked, canonicalPlayerKey(e.victim), robberTile, 1);
+      continue;
+    }
     if (e.kind !== "production") continue;
     get(e.player);
     const key = canonicalPlayerKey(e.player);
@@ -110,12 +122,23 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
     return Math.max(0, total - stillGot);
   };
   // Retroactive: placements/blocked rolls apply to adjacency learned later.
+  // "No player to steal from" proves nobody was adjacent to that placement,
+  // so it credits no Blocked and its blocked rolls credit no Missed, even
+  // if production inference later suggests adjacency (built afterwards).
+  let placementEmpty = false;
   for (const e of events) {
     if (e.kind === "robberPlaced") {
+      placementEmpty = false;
+      // Peek: a noSteal immediately following voids this placement. The
+      // steal/no-steal row always directly follows the move row in the log.
+      const idx = events.indexOf(e);
+      if (events[idx + 1]?.kind === "noSteal") placementEmpty = true;
+      if (placementEmpty) continue;
       for (const playerKey of unblocked.keys()) {
         if (effectiveMissed(playerKey, e.tile) > 0) get(playerKey).blocks += 1;
       }
     } else if (e.kind === "tileBlocked") {
+      if (placementEmpty) continue;
       for (const playerKey of unblocked.keys()) {
         const amount = effectiveMissed(playerKey, e.tile);
         if (amount > 0) {
@@ -138,6 +161,14 @@ export function robberInferenceNotes(events: readonly RobberEvent[]): string[] {
   let robberTile: string | null = null;
   for (const e of events) {
     if (e.kind === "robberPlaced") robberTile = e.tile;
+    if (e.kind === "steal" && robberTile) {
+      const note = `${displayPlayerName(e.victim)} inferred adjacent to ${robberTile} (steal victim must sit on the robber tile); Blocked/Missed credited from steal even without observed production`;
+      if (!seen.has(note)) { seen.add(note); notes.push(note); }
+    }
+    if (e.kind === "noSteal" && robberTile) {
+      const note = `nobody adjacent to ${robberTile} ("No player to steal from"); that placement credits no Blocked/Missed`;
+      if (!seen.has(note)) { seen.add(note); notes.push(note); }
+    }
     if (e.kind === "production") {
       for (const [resource, count] of Object.entries(e.resources)) {
         const tile = `${e.rollSum} ${resource}`;
@@ -221,7 +252,7 @@ export function robberEventsFromRowTexts(
         event.player = cleanLogName(event.player);
       }
       events.push(event);
-    } else if (/\b(stole|robber|knight|blocked)\b/i.test(text)) {
+    } else if (/\b(stole|steal|robber|knight|blocked)\b/i.test(text)) {
       skipped.push(`unparsed candidate row: ${text}`);
     }
   }

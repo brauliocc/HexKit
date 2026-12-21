@@ -333,7 +333,9 @@ describe("robber live sequence Dec 20 (alt text absent from textContent)", () =>
     ]);
     const dustin = stats.find((p) => p.playerName === "Dustin")!;
     expect(dustin.stolenCards).toBe(2);
-    expect(dustin.blocks).toBe(1);
+    // Blocked on both tiles he was stolen from (5 grain + 9 wool):
+    // steal victim implies adjacency to the robber tile.
+    expect(dustin.blocks).toBe(2);
     expect(dustin.resourcesMissed).toBe(1);
     expect(stats.some((p) => p.playerName === "Card")).toBe(true);
     expect(stats.some((p) => p.playerName === "Andrew231")).toBe(true);
@@ -568,5 +570,116 @@ describe("trade-open wait state machine", () => {
     t.update(true, 41000);
     expect(t.isOpen).toBe(true);
     expect(t.waitMs(43000)).toBe(2000);
+  });
+});
+
+import { OfferLifecycleTracker, declineVerificationSignal } from "../src/features/trades/observer";
+import { parseBlockedTradingRow } from "../src/features/trades/parser";
+
+describe("robber steal-victim adjacency (Dec 21 Agnola 5-grain)", () => {
+  it("victim with no observed production still gets Blocked/Missed", () => {
+    const { events } = robberEventsFromRowTexts([
+      "Gordon moved Robber robber to prob_5 grain tile",
+      "Gordon stole Resource Card from Agnola",
+      "Agnola rolled dice_2 dice_3",
+      "prob_5 grain tile is blocked by the Robber. No resources produced",
+    ]);
+    const agnola = calculateRobberStats(events).find((p) => p.playerName === "Agnola")!;
+    expect(agnola.stolenCards).toBe(1);
+    expect(agnola.blocks).toBeGreaterThanOrEqual(1);
+    expect(agnola.resourcesMissed).toBeGreaterThanOrEqual(1);
+    expect(agnola.missedByResource.grain).toBe(1);
+  });
+  it("second placement on same tile credits Blocked again", () => {
+    const { events } = robberEventsFromRowTexts([
+      "Gordon moved Robber robber to prob_5 grain tile",
+      "Gordon stole Resource Card from Agnola",
+      "Ulrich moved Robber robber to prob_9 lumber tile",
+      "Ulrich stole Resource Card from Gordon",
+      "Gordon used Knight Knight",
+      "Gordon moved Robber robber to prob_5 grain tile",
+      "Gordon stole Resource Card from Agnola",
+      "Agnola rolled dice_2 dice_3",
+      "prob_5 grain tile is blocked by the Robber. No resources produced",
+    ]);
+    const agnola = calculateRobberStats(events).find((p) => p.playerName === "Agnola")!;
+    expect(agnola.stolenCards).toBe(2);
+    expect(agnola.blocks).toBe(2);
+    expect(agnola.resourcesMissed).toBe(1);
+  });
+  it("'No player to steal from' voids Blocked/Missed for that placement", () => {
+    const { events } = robberEventsFromRowTexts([
+      "Andrew231 rolled dice_4 dice_4",
+      "bot Capon got Brick",
+      "Andrew231 moved Robber robber to prob_8 brick tile",
+      "No player to steal from",
+      "Capon rolled dice_4 dice_4",
+      "prob_8 brick tile is blocked by the Robber. No resources produced",
+    ]);
+    const capon = calculateRobberStats(events).find((p) => p.playerName === "Capon")!;
+    expect(capon.blocks).toBe(0);
+    expect(capon.resourcesMissed).toBe(0);
+  });
+});
+
+describe("auto-reject decline is a block toggle (Dec 21 live)", () => {
+  it("parses blocked/unblocked trading rows", () => {
+    expect(parseBlockedTradingRow("Andrew231 blocked trading with Ulrich"))
+      .toEqual({ player: "Andrew231", target: "Ulrich", blocked: true });
+    expect(parseBlockedTradingRow("Andrew231 unblocked trading with Agnola"))
+      .toEqual({ player: "Andrew231", target: "Agnola", blocked: false });
+    expect(parseBlockedTradingRow("Agnola wants to give Ore for Grain")).toBeNull();
+  });
+  it("decline verified by blocked log row without panel close", () => {
+    expect(declineVerificationSignal(
+      { count: 0, lastBlocked: null },
+      { count: 1, lastBlocked: true },
+      true, // panel stays open while offer is open to others
+      true,
+    )).toBe("blocked-trading-log");
+    // No new blocked row + panel open = not verified (but never re-click).
+    expect(declineVerificationSignal(
+      { count: 0, lastBlocked: null },
+      { count: 0, lastBlocked: null },
+      true, true,
+    )).toBeNull();
+    // An unblock row is not a decline verification.
+    expect(declineVerificationSignal(
+      { count: 1, lastBlocked: true },
+      { count: 2, lastBlocked: false },
+      true, true,
+    )).toBeNull();
+  });
+  it("decline clicked at most once per offer fingerprint", () => {
+    const t = new OfferLifecycleTracker();
+    const fp = tradeOfferFingerprint("Agnola", { ore: 2 }, { grain: 1 });
+    t.observe(fp);
+    expect(t.shouldClickDecline(fp)).toBe(true);
+    expect(t.shouldClickDecline(fp)).toBe(false);
+    expect(t.declineClickCount(fp)).toBe(1);
+  });
+  it("Gordon anomaly: new affordable offer after unaffordable is not declined", () => {
+    const t = new OfferLifecycleTracker();
+    const unaffordable = tradeOfferFingerprint("Agnola", { ore: 2 }, { grain: 1 });
+    const affordable = tradeOfferFingerprint("Gordon", { ore: 1 }, { brick: 1 });
+    // Unaffordable Agnola offer: declined once, handled.
+    expect(t.observe(unaffordable).alreadyHandled).toBe(false);
+    expect(evaluateTrade({
+      id: unaffordable, incoming: true, requested: { grain: 1 },
+      offered: { ore: 2 }, inventory: { brick: 2 }, confidence: "high", rejectButton: null,
+    }).shouldReject).toBe(true);
+    expect(t.shouldClickDecline(unaffordable)).toBe(true);
+    t.markHandled(unaffordable);
+    // Next offer is Gordon's, affordable: fresh state, left open, no click.
+    const seen = t.observe(affordable);
+    expect(seen.isNewOffer).toBe(true);
+    expect(seen.alreadyHandled).toBe(false);
+    expect(evaluateTrade({
+      id: affordable, incoming: true, requested: { brick: 1 },
+      offered: { ore: 1 }, inventory: { brick: 2 }, confidence: "high", rejectButton: null,
+    }).shouldReject).toBe(false);
+    expect(t.declineClickCount(affordable)).toBe(0);
+    // And the old offer can never be re-clicked (toggle guard).
+    expect(t.shouldClickDecline(unaffordable)).toBe(false);
   });
 });

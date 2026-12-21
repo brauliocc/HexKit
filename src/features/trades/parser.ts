@@ -1,4 +1,5 @@
 import type { ResourceMap, TradeOffer } from "./types";
+import { canonicalPlayerKey } from "../../shared/player-name";
 
 // Colonist resource enum mapping
 const CARD_ENUM_TO_RESOURCE: Record<string, string> = {
@@ -598,6 +599,45 @@ export function findLatestTradeLogRow(root: ParentNode): HTMLElement | null {
     (el) => !matches.some((other) => other !== el && el.contains(other)),
   );
   return rows.length ? rows[rows.length - 1] : null;
+}
+
+/**
+ * Colonist's decline (X) control toggles "blocked trading with X" — that
+ * IS the decline response (verified live Dec 21: log rows "Andrew231
+ * blocked trading with Ulrich" / "unblocked trading with Agnola" after
+ * HexKit clicks, panel legitimately staying open while the offer is open
+ * to others). A second click un-blocks, so decline must be clicked once
+ * and verified by this log row, never by panel close.
+ */
+export type BlockedTradingRow = { player: string; target: string; blocked: boolean };
+
+export function parseBlockedTradingRow(text: string): BlockedTradingRow | null {
+  const t = text.replace(/\s+/g, " ").trim();
+  const m = t.match(/^(?:player avatar\s*)?(.+?)\s+(blocked|unblocked)\s+trading with\s+(.+?)\.?$/i);
+  if (!m) return null;
+  return { player: m[1].trim(), target: m[3].trim(), blocked: m[2].toLowerCase() === "blocked" };
+}
+
+/** All minimal blocked/unblocked log rows for one target, in DOM order. */
+export function blockedTradingRows(root: ParentNode, target: string | null): BlockedTradingRow[] {
+  if (!target) return [];
+  const targetKey = canonicalPlayerKey(target);
+  const matches = Array.from(root.querySelectorAll<HTMLElement>("div, li, p"))
+    .filter((el) => !el.closest("#hexkit-overlay-host"))
+    .filter((el) => /\b(?:un)?blocked trading with\b/i.test(el.textContent ?? ""));
+  const rows = matches.filter(
+    (el) => !matches.some((other) => other !== el && el.contains(other)),
+  );
+  return rows
+    .map((el) => parseBlockedTradingRow(el.textContent ?? ""))
+    .filter((r): r is BlockedTradingRow => r !== null && canonicalPlayerKey(r.target) === targetKey);
+}
+
+export type BlockedTradingState = { count: number; lastBlocked: boolean | null };
+
+export function blockedTradingState(root: ParentNode, target: string | null): BlockedTradingState {
+  const rows = blockedTradingRows(root, target);
+  return { count: rows.length, lastBlocked: rows.length ? rows[rows.length - 1].blocked : null };
 }
 
 /** Decline/accept controls are unnamed; tooltips carry the names. */
