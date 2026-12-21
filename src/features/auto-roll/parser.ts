@@ -170,3 +170,40 @@ function isVisible(element: HTMLElement): boolean {
   const style = window.getComputedStyle(element);
   return style.display !== "none" && style.visibility !== "hidden" && element.getBoundingClientRect().width > 0;
 }
+/**
+ * Development-card events for the local player from interleaved log row
+ * texts (text nodes + img alts in DOM order — "Development Card" and
+ * "Knight" are image alt text, never in textContent; the old scan read
+ * textContent only, so "Andrew231 bought [Development Card]" never
+ * matched and the hold never fired live, Dec 21 port9353).
+ * Pure, unit-tested with exact live row shapes.
+ */
+export function devCardEventsFromRowTexts(
+  texts: readonly string[],
+  selfName: string | null,
+): Array<"bought" | "used"> {
+  const events: Array<"bought" | "used"> = [];
+  for (const raw of texts) {
+    const text = raw.replace(/\s+/g, " ").trim().replace(/^Player avatar\s*/i, "");
+    const m = text.match(/^(.+?)\s+(bought|used)\b\s*(.*)$/i);
+    if (!m) continue;
+    const who = m[1].trim();
+    const isSelf = /^you$/i.test(who) ||
+      (selfName !== null && canonicalPlayerKey(who) === canonicalPlayerKey(selfName));
+    if (!isSelf) continue;
+    const rest = m[3];
+    if (m[2].toLowerCase() === "bought" && /\bdevelopment card\b/i.test(rest)) {
+      events.push("bought");
+    } else if (m[2].toLowerCase() === "used" &&
+      /\b(knight|monopoly|year of plenty|road building)\b/i.test(rest)) {
+      events.push("used");
+    }
+  }
+  return events;
+}
+
+export function devCardsInHand(events: ReadonlyArray<"bought" | "used">): number {
+  let count = 0;
+  for (const e of events) count += e === "bought" ? 1 : -1;
+  return Math.max(0, count);
+}

@@ -75,7 +75,31 @@ export function duplicatePlacementIndices(events: readonly RobberEvent[]): Set<n
   return dup;
 }
 
-export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobberStats[] {
+/**
+ * Player names appearing as actors in log rows (setup placements, rolls,
+ * production, trades...). Used to seed zero rows so every player is listed
+ * from game start — live Dec 21 a player (Kemme) was omitted from the
+ * Robber table until her first steal involvement.
+ */
+export function playerNamesFromRowTexts(texts: readonly string[]): string[] {
+  const names = new Map<string, string>();
+  const verb = "(?:rolled|got|placed|wants to give|gave|built|bought|used|moved Robber|stole|discarded|received|traded|blocked trading|unblocked trading)";
+  for (const raw of texts) {
+    const text = raw.replace(/\s+/g, " ").trim().replace(/^Player avatar\s*/i, "");
+    const m = text.match(new RegExp(`^(.+?)\\s+${verb}\\b`, "i"));
+    if (!m) continue;
+    const name = m[1].trim();
+    if (!name || name.length > 32 || /[:/]/.test(name)) continue;
+    if (/^(prob_|no player|game|the robber)/i.test(name)) continue;
+    names.set(canonicalPlayerKey(name), displayPlayerName(name));
+  }
+  return [...names.values()];
+}
+
+export function calculateRobberStats(
+  events: readonly RobberEvent[],
+  seedPlayerNames: readonly string[] = [],
+): PlayerRobberStats[] {
   const duplicatePlacements = duplicatePlacementIndices(events);
   const by = new Map<string, PlayerRobberStats>();
   const get = (name: string): PlayerRobberStats => {
@@ -90,6 +114,7 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
     }
     return s;
   };
+  for (const name of seedPlayerNames) get(name);
   events.forEach((e, eventIndex) => {
     if (e.kind === "steal") {
       const v = get(e.victim); v.stolenFromTimes += 1; v.stolenCards += e.cards;

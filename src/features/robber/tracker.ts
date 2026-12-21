@@ -1,6 +1,7 @@
 import {
   calculateRobberStats,
   isRobberCandidateRow,
+  playerNamesFromRowTexts,
   robberEventKey,
   robberEventsFromRowTexts,
   robberInferenceNotes,
@@ -27,6 +28,7 @@ export class RobberTracker {
   private eventKeys: string[] = [];
   private lastRollSum: number | null = null;
   private loggedRows = new Set<string>();
+  private seedNames = new Set<string>();
   private observer: MutationObserver | null = null;
   private interval: number | null = null;
   private observedRoot: HTMLElement | null = null;
@@ -56,6 +58,7 @@ export class RobberTracker {
     this.events = [];
     this.eventKeys = [];
     this.loggedRows.clear();
+    this.seedNames.clear();
     this.emit();
     hexkitLog("ROBBER", "tracker reset");
   }
@@ -94,6 +97,10 @@ export class RobberTracker {
     }
 
     const texts = this.rowElements(root).map((el) => rowTextWithAlts(el));
+    let newSeed = false;
+    for (const name of playerNamesFromRowTexts(texts)) {
+      if (!this.seedNames.has(name)) { this.seedNames.add(name); newSeed = true; }
+    }
     for (const text of texts) {
       if (isRobberCandidateRow(text) && !this.loggedRows.has(text)) {
         this.loggedRows.add(text);
@@ -109,6 +116,7 @@ export class RobberTracker {
     const merged = mergeRollSequences(this.eventKeys, visibleKeys);
     const appended = merged.length - this.eventKeys.length;
     if (appended <= 0) {
+      if (newSeed) this.emit();
       hexkitLogThrottled(
         "ROBBER",
         `scan: ${texts.length} rows, ${visible.length} robber events visible, ${this.events.length} recorded (no new)`,
@@ -124,7 +132,7 @@ export class RobberTracker {
   }
 
   private emit(): void {
-    const stats = calculateRobberStats(this.events);
+    const stats = calculateRobberStats(this.events, [...this.seedNames]);
     for (const note of robberInferenceNotes(this.events)) {
       hexkitLogThrottled("ROBBER", `inference: ${note}`, 60000);
     }

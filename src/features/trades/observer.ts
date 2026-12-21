@@ -114,6 +114,7 @@ export class TradeObserver {
   private readonly pollInterval = 500;
   private busy = false;
   private lastUnparsedNotice = 0;
+  private statusFingerprint: string | null = null;
 
   constructor(
     private readonly root: HTMLElement,
@@ -136,10 +137,27 @@ export class TradeObserver {
       this.pollTimer = null;
     }
     this.lifecycle.reset();
+    this.statusFingerprint = null;
     this.processedLegacy.clear();
   }
 
   private scan(): void {
+    // Clear stale status synchronously: a new offer's panel must never sit
+    // under the previous offer's "Trade parsed…" line while async parsing
+    // sleeps (Dec 21 live). Cheap fingerprint from latest log row.
+    const offerPresent = Boolean(findPromptElement(this.root, "Answer Trade")) || Boolean(findTradePanel(this.root));
+    const latestRow = offerPresent ? findLatestTradeLogRow(this.root) : null;
+    const latestDetail = latestRow ? parseWantsToGiveRow(latestRow) : null;
+    if (latestDetail) {
+      const fp = tradeOfferFingerprint(latestDetail.offerer ?? null, latestDetail.offered, latestDetail.requested);
+      if (fp !== this.statusFingerprint) {
+        this.statusFingerprint = fp;
+        this.listener("Trade detected — evaluating offer…", false);
+      }
+    } else if (offerPresent && this.statusFingerprint !== null) {
+      this.statusFingerprint = null;
+      this.listener("Trade detected — evaluating offer…", false);
+    }
     if (this.busy) return;
     // Legacy inline trade elements (speculative structure, kept for safety).
     for (const element of findTradeElements(this.root)) {
@@ -168,6 +186,7 @@ export class TradeObserver {
       if (this.lifecycle.hasState) {
         hexkitLog("TRADE", "no open offer; clearing handled-offer state");
         this.lifecycle.reset();
+        this.statusFingerprint = null;
       }
       return;
     }
@@ -230,6 +249,7 @@ export class TradeObserver {
       }
       const have = Object.entries(detail.requested)
         .map(([r, q]) => `${r}:${inventory?.[r] ?? 0}/${q}`).join(" ");
+      this.statusFingerprint = fingerprint;
       this.listener(`Trade parsed: gives ${fmt(detail.offered)} for ${fmt(detail.requested)}; you have ${have}.`, false);
 
       const decision = inventory

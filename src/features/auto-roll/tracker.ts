@@ -1,5 +1,7 @@
 import type { AutoRollListener, AutoRollEvent, AutoRollStats } from "./types";
-import { findRollDiceButton, isRollButtonEnabled, shouldAutoRoll, getCurrentUserName } from "./parser";
+import { findRollDiceButton, isRollButtonEnabled, shouldAutoRoll, getCurrentUserName, devCardEventsFromRowTexts, devCardsInHand } from "./parser";
+import { rowTextWithAlts } from "../robber/parser";
+import { mergeRollSequences } from "../dice/stream";
 import { findActivePlayer } from "../turn-timer/parser";
 import { clickPromptWithAncestors, findPromptElement } from "../../shared/prompt";
 import { dispatchSpaceKey, isTypingTarget, shouldSpaceRoll } from "../../shared/keyboard";
@@ -20,6 +22,7 @@ export class AutoRollTracker {
   private lastRollTime = 0;
   private totalAutoRolls = 0;
   private lastError: string | null = null;
+  private devEventKeys: string[] = [];
   private devBought = 0;
   private devUsed = 0;
   private heldNoticeAt = 0;
@@ -124,6 +127,9 @@ export class AutoRollTracker {
       if (this.currentUserName) setLocalPlayerName(this.currentUserName);
     }
 
+    // Scan dev cards on every poll, not only at roll-decision time: bought
+    // rows virtualize out of the log before the next turn's prompt.
+    this.scanDevCards();
     const rollButton = findRollDiceButton(this.root);
     const activePlayer = findActivePlayer(this.root);
     const buttonEnabled = rollButton !== null && isRollButtonEnabled(rollButton);
@@ -137,7 +143,7 @@ export class AutoRollTracker {
       // [AUTOROLL] diagnostics (throttled): a missed roll live was
       // indistinguishable from a correct dev-card hold. Log every stage.
       hexkitLogThrottled("AUTOROLL",
-        `prompt seen: enabled=${buttonEnabled} active=${activePlayer ?? "?"} self=${this.currentUserName ?? "?"} decision=${decision ? "roll" : "veto"}`,
+        `prompt seen: enabled=${buttonEnabled} active=${activePlayer ?? "?"} self=${this.currentUserName ?? "?"} decision=${decision ? "roll" : "veto"} devCards=${devCardsInHand(this.devEventKeys as Array<"bought" | "used">)}`,
         20000);
     }
     if (!decision || !rollButton) {
@@ -148,14 +154,13 @@ export class AutoRollTracker {
       }
       return;
     }
-    this.scanDevCards();
-    if (this.devBought - this.devUsed > 0) {
+    if (devCardsInHand(this.devEventKeys as Array<"bought" | "used">) > 0) {
       hexkitLogThrottled("AUTOROLL",
-        `held: development card in hand (bought=${this.devBought} used=${this.devUsed})`, 20000);
+        `held: development card in hand (devCards=${devCardsInHand(this.devEventKeys as Array<"bought" | "used">)} bought=${this.devBought} used=${this.devUsed})`, 20000);
       // Any dev card in hand (could be a playable Knight) blocks auto-roll.
       if (Date.now() - this.heldNoticeAt > 10000) {
         this.heldNoticeAt = Date.now();
-        this.emitEvent({ type: "held-dev-card", timestamp: Date.now(), playerName: this.currentUserName ?? "you", message: "Auto-roll held: you have a development card in hand." });
+        this.emitEvent({ type: "held-dev-card", timestamp: Date.now(), playerName: this.currentUserName ?? "you", message: "Auto-roll held — development card in hand." });
       }
       return;
     }
@@ -207,21 +212,29 @@ export class AutoRollTracker {
   }
 
   private scanDevCards(): void {
-    let bought = 0, used = 0;
-    for (const el of Array.from(this.root.querySelectorAll<HTMLElement>("div, li, p"))) {
-      if (el.closest("#hexkit-overlay-host")) continue;
-      const text = (el.textContent ?? "").trim();
-      if (text.length > 100) continue;
-      if (Array.from(el.children).some((c) => /bought|used/i.test(c.textContent ?? ""))) continue;
-      const self = this.currentUserName;
-      const isSelf = /^You\b/.test(text) || (self !== null && text.startsWith(self));
-      if (!isSelf) continue;
-      if (/bought\b.*Development Card/i.test(text) || /^You bought/i.test(text)) bought++;
-      if (/used (Knight|Monopoly|Year of Plenty|Road Building)/i.test(text)) used++;
+    // Feed rows ([data-index]) with img alt text interleaved — same shape
+    // as robber/dice. The old body-wide textContent scan could never see
+    // "Development Card" (alt text) and only ran at roll-decision time,
+    // after bought rows had virtualized away (Dec 21 port9353: 3 dev
+    // cards in hand, auto-roll fired every turn, no hold).
+    const indexed = Array.from(this.root.querySelectorAll<HTMLElement>("[data-index]"))
+      .filter((el) => !el.closest("#hexkit-overlay-host"));
+    let rows = indexed;
+    if (rows.length === 0) {
+      const all = Array.from(this.root.querySelectorAll<HTMLElement>("div, li, p"))
+        .filter((el) => !el.closest("#hexkit-overlay-host"))
+        .filter((el) => (el.textContent ?? "").trim().length <= 160);
+      rows = all.filter((el) => !all.some((other) => other !== el && el.contains(other)));
     }
-    // Append-only: virtualized log may hide rows; never shrink counts.
-    this.devBought = Math.max(this.devBought, bought);
-    this.devUsed = Math.max(this.devUsed, used);
+    const texts = rows.map((el) => rowTextWithAlts(el));
+    const visible = devCardEventsFromRowTexts(texts, this.currentUserName);
+    const merged = mergeRollSequences(this.devEventKeys, visible);
+    if (merged.length === this.devEventKeys.length) return;
+    this.devEventKeys = merged;
+    this.devBought = merged.filter((e) => e === "bought").length;
+    this.devUsed = merged.filter((e) => e === "used").length;
+    hexkitLog("AUTOROLL",
+      `dev cards: bought=${this.devBought} used=${this.devUsed} inHand=${devCardsInHand(merged as Array<"bought" | "used">)}`);
   }
 
   private emitEvent(event: AutoRollEvent): void {

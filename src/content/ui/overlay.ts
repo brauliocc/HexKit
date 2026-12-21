@@ -160,6 +160,7 @@ export class HexKitOverlay {
   }
 
   private tabCards = new Map<string, HTMLElement[]>();
+  private knownPlayers = new Set<string>();
   private currentTab = "dice";
   private tabButtons = new Map<string, HTMLButtonElement>();
 
@@ -491,6 +492,7 @@ export class HexKitOverlay {
   }
 
   setPlayerLuck(players: PlayerLuck[], finalized = true): void {
+    for (const p of players) this.knownPlayers.add(p.playerName);
     this.finalized = finalized;
     // End-game luck card (finalized)
     this.playerLuckCard.hidden = true; // merged into single Luck view below
@@ -531,6 +533,7 @@ export class HexKitOverlay {
       this.turnTimerCard.hidden = true;
       return;
     }
+    for (const p of stats.players) this.knownPlayers.add(p.playerName);
     this.turnTimerCard.hidden = this.currentTab !== "timer";
 
     // Current turn display
@@ -597,6 +600,12 @@ export class HexKitOverlay {
         existing.stolenCards += p.stolenCards;
         existing.stolenFromTimes += p.stolenFromTimes;
         existing.resourcesMissed += p.resourcesMissed;
+      }
+    }
+    for (const name of this.knownPlayers) {
+      const key = canonicalPlayerKey(name);
+      if (!merged.has(key)) {
+        merged.set(key, { playerName: displayPlayerName(name), stolenFromTimes: 0, stolenCards: 0, stealsMade: 0, robberMoves: 0, knightsUsed: 0, blocks: 0, resourcesMissed: 0, missedByResource: {} });
       }
     }
     const real = [...merged.values()].sort((a, b) => a.playerName.localeCompare(b.playerName));
@@ -1083,6 +1092,7 @@ const STYLES = `
     --colonist-green: #6bc56b;
   }
 
+  .root, .root *, .root *::before, .root *::after { box-sizing: border-box; }
   .toggle-button {
     flex-shrink: 0;
   }
@@ -1160,7 +1170,7 @@ const STYLES = `
   .summary-card { background: var(--hexkit-surface); border: 1px solid var(--hexkit-border); border-radius: 13px; padding: 13px 14px; }
   .summary-label { color: var(--hexkit-muted); display: block; font-size: 11px; margin-bottom: 3px; }
   .summary-card strong { display: block; font-size: 14px; }
-  .status { color: var(--hexkit-muted); font-size: 12px; line-height: 1.45; margin: 5px 0 0; }
+  .status { color: var(--hexkit-muted); font-size: 12px; line-height: 1.45; margin: 5px 0 0; overflow-wrap: break-word; }
   .dice-card, .player-luck-card { border: 1px solid var(--hexkit-border); border-radius: 13px; margin: 0 14px 10px; overflow: hidden; }
   .player-luck-card[hidden] { display: none; }
   .dice-card-heading { align-items: center; display: flex; gap: 8px; justify-content: space-between; padding: 11px 12px 9px; }
@@ -1170,21 +1180,27 @@ const STYLES = `
   .legend .status-dot { margin-left: 4px; }
   .view-button { background: var(--hexkit-accent-soft); border: 1px solid transparent; border-radius: 7px; color: var(--hexkit-text); font-size: 10px; font-weight: 700; padding: 5px 7px; }
   .view-button:hover, .view-button:focus-visible { border-color: var(--hexkit-accent); outline: none; }
-  .dice-explanation { color: var(--hexkit-muted); font-size: 10px; line-height: 1.4; margin: 0; padding: 0 12px 9px; }
+  .dice-explanation { color: var(--hexkit-muted); font-size: 10.5px; line-height: 1.45; margin: 0; padding: 0 12px 9px; overflow-wrap: break-word; }
   .table-wrap { overflow-x: auto; overflow-y: visible; }
-  .tab-bar { display: flex; gap: 4px; flex-wrap: wrap; margin: 8px 14px; }
+  .tab-bar { display: flex; gap: 3px; flex-wrap: nowrap; margin: 8px 10px; }
   .dice-card, .player-luck-card, .current-luck-container, .turn-timer-card, .robber-card, .settings-panel { margin: 0 14px 10px; }
   .build-stamp { padding: 0 16px; margin: 6px 0 0; font-size: 10px; opacity: 0.65; }
-  .tab-button { flex: 1; min-width: 0; padding: 6px 2px; font-size: 11.5px; border-radius: 8px; border: 1px solid var(--hexkit-border, #ccc); background: transparent; color: inherit; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tab-button { flex: 1 1 0; min-width: 0; padding: 6px 1px; font-size: 11px; letter-spacing: -.01em; border-radius: 8px; border: 1px solid var(--hexkit-border, #ccc); background: transparent; color: inherit; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tab-button.tab-active { background: var(--hexkit-accent, #2563eb); color: #fff; }
-  .turn-timer-card table, .robber-card table { font-size: 10.5px; table-layout: fixed; width: 100%; }
+  .turn-timer-card table, .robber-card table { font-size: 12px; table-layout: fixed; width: 100%; }
   .turn-timer-card table { font-size: 10.5px; table-layout: fixed; width: 100%; }
-  .turn-timer-card th:first-child, .turn-timer-card td:first-child { width: 30%; }
-  .turn-timer-card th, .turn-timer-card td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 3px; }
-  table { border-collapse: collapse; font-size: 11px; width: 100%; }
+  .turn-timer-card th:first-child, .turn-timer-card td:first-child { width: 34%; }
+  .robber-card th:first-child, .robber-card td:first-child { width: 40%; }
+  .turn-timer-card th, .turn-timer-card td, .robber-card th, .robber-card td { padding: 6px 4px; }
+  .player-luck-card table { font-size: 12px; }
+  .player-luck-card th, .player-luck-card td { padding: 7px 6px; }
+  .turn-timer-card th, .turn-timer-card td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .turn-timer-table-body th { white-space: nowrap; }
+  .current-badge { white-space: nowrap; }
+  table { border-collapse: collapse; font-size: 11.5px; width: 100%; }
   th, td { border-top: 1px solid var(--hexkit-border); padding: 6px 10px; text-align: right; }
   th:first-child, td:first-child { text-align: left; }
-  thead th { color: var(--hexkit-muted); font-size: 9px; font-weight: 700; }
+  thead th { color: var(--hexkit-muted); font-size: 10px; font-weight: 700; }
   tbody th { font-weight: 700; }
   .status-dot { background: var(--hexkit-muted); border-radius: 50%; display: inline-block; height: 7px; vertical-align: middle; width: 7px; }
   .status-above { background: #42ae72; }
@@ -1192,7 +1208,7 @@ const STYLES = `
   .status-average { background: #e0ae48; }
   .delta-value { margin-left: 4px; }
   .luck-label { font-size: 10px; font-weight: 700; }
-  .luck-detail { color: var(--hexkit-muted); display: block; font-size: 9px; margin-top: 2px; white-space: nowrap; }
+  .luck-detail { color: var(--hexkit-muted); display: block; font-size: 10px; margin-top: 2px; }
   .luck-above { color: #42ae72; }
   .luck-below { color: #dc5f68; }
   .luck-average, .luck-insufficient { color: #b7831e; }
@@ -1200,7 +1216,10 @@ const STYLES = `
   .current-luck-container { border: 1px solid var(--hexkit-border); border-radius: 13px; margin: 0 14px 10px; }
   .current-luck-container[hidden] { display: none; }
   .current-luck-body { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; }
-  .luck-row { display: grid; grid-template-columns: 1fr auto auto auto; gap: 8px; padding: 8px; background: var(--hexkit-surface); border-radius: 6px; font-size: 11px; align-items: center; }
+  .luck-row { display: grid; grid-template-columns: minmax(64px,1fr) auto auto; gap: 3px 8px; padding: 9px 10px; background: var(--hexkit-surface); border-radius: 6px; font-size: 12px; align-items: center; }
+  .luck-row strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .luck-row .luck-detail { grid-column: 1 / -1; white-space: normal; font-size: 10.5px; }
+  .luck-row .luck-label { justify-self: end; grid-row: 1; grid-column: 3; white-space: nowrap; }
   .luck-row strong { color: var(--hexkit-text); }
   .luck-row span { color: var(--hexkit-muted); }
   .luck-row .luck-label { font-weight: 700; font-size: 10px; padding: 2px 6px; border-radius: 4px; }
@@ -1274,12 +1293,16 @@ const STYLES = `
   .setting-list { padding: 0 14px; }
   .setting-row { align-items: flex-start; display: flex; gap: 10px; padding: 9px 0; }
   .setting-row input { accent-color: var(--hexkit-accent); flex: 0 0 auto; margin: 3px 0 0; }
-  .setting-row strong, .setting-row small { display: block; }
+  .setting-row > span { flex: 1 1 auto; min-width: 0; }
+  .setting-row strong, .setting-row small { display: block; overflow-wrap: break-word; }
   .setting-row strong { font-size: 12px; }
   .setting-row small { color: var(--hexkit-muted); font-size: 11px; line-height: 1.35; margin-top: 2px; }
   .main-setting { border-bottom: 1px solid var(--hexkit-border); margin: 0 14px; padding: 0 0 10px; }
   .settings-note { color: var(--hexkit-muted); font-size: 10px; margin: 5px 14px 0; }
   .compact .panel { width: min(300px, calc(100vw - 32px)); font-size: 12px; }
+  .compact .tab-bar { margin: 8px 8px; gap: 2px; }
+  .compact .tab-button { font-size: 10.5px; padding: 5px 0; }
+  .compact .dice-card, .compact .player-luck-card, .compact .current-luck-container, .compact .turn-timer-card, .compact .robber-card, .compact .settings-panel { margin: 0 8px 6px; }
   .compact .panel-header { padding: 10px 12px 8px; }
   .compact .summary-card { padding: 8px 10px; }
   .compact .dice-card, .compact .player-luck-card, .compact .current-luck-container, .compact .turn-timer-card { margin: 0 8px 6px; }

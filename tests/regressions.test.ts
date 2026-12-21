@@ -818,3 +818,62 @@ describe("Dec 21 fort8956: city Missed amount + credit reattribution", () => {
     expect(robberInferenceNotes(events).join(" ")).toMatch(/recomputed|reattributed/);
   });
 });
+
+import { devCardEventsFromRowTexts, devCardsInHand } from "../src/features/auto-roll/parser";
+import { playerNamesFromRowTexts } from "../src/features/robber/parser";
+
+describe("dev-card auto-roll hold (Dec 21 port9353)", () => {
+  it("counts self bought rows in exact live shapes (alt-text interleaved)", () => {
+    const rows = [
+      "Andrew231 bought Development Card",
+      "Player avatarAndrew231 bought Development Card",
+      "You bought Development Card",
+      "Kemme bought Development Card",
+      "Andrew231 bought Road",
+      "Andrew231 built a Settlement settlement (+1 VP)",
+    ];
+    const events = devCardEventsFromRowTexts(rows, "Andrew231");
+    expect(events).toEqual(["bought", "bought", "bought"]);
+    expect(devCardsInHand(events)).toBe(3);
+  });
+  it("used Knight decrements and hold releases at zero", () => {
+    const events = devCardEventsFromRowTexts([
+      "You bought Development Card",
+      "Andrew231 used Knight Knight",
+      "Kemme used Knight Knight",
+    ], "Andrew231");
+    expect(events).toEqual(["bought", "used"]);
+    expect(devCardsInHand(events)).toBe(0);
+    const held = devCardEventsFromRowTexts([
+      "Andrew231 bought Development Card",
+      "Andrew231 bought Development Card",
+      "You used Monopoly Monopoly",
+    ], "Andrew231");
+    expect(devCardsInHand(held)).toBe(1);
+  });
+});
+
+describe("robber table seeds all players (Dec 21 Kemme omitted)", () => {
+  it("extracts actor names from setup/roll/production rows", () => {
+    const names = playerNamesFromRowTexts([
+      "Kemme placed Settlement settlement",
+      "Andrew231 rolled dice_4 dice_4",
+      "bot Capon got Lumber",
+      "prob_6 lumber tile is blocked by the Robber. No Lumber was produced",
+      "No player to steal from",
+    ]);
+    expect(names).toEqual(expect.arrayContaining(["Kemme", "Andrew231", "Capon"]));
+    expect(names).toHaveLength(3);
+  });
+  it("seeded player appears 0/0/0 before any steal", () => {
+    const { events } = robberEventsFromRowTexts([
+      "Andrew231 moved Robber robber to prob_6 lumber tile",
+      "You stole Grain from Ellan",
+    ]);
+    const stats = calculateRobberStats(events, ["Kemme", "Andrew231", "Ellan"]);
+    expect(stats.find((s) => s.playerName === "Kemme"))
+      .toMatchObject({ blocks: 0, stolenCards: 0, resourcesMissed: 0 });
+    expect(stats.find((s) => s.playerName === "Ellan"))
+      .toMatchObject({ blocks: 1, stolenCards: 1 });
+  });
+});
