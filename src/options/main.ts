@@ -18,6 +18,7 @@ const fields: Array<{ key: keyof Settings; label: string; description: string }>
   { key: "showDeviation", label: "Show deviation indicators", description: "Show above-normal, average, or below-normal status and the difference." },
   { key: "turnTimerEnabled", label: "Turn timer", description: "Track how long each player takes per turn." },
   { key: "robberTrackingEnabled", label: "Robber tracker", description: "Track steals, robber blocks and resources missed (from game log)." },
+  { key: "debugLogsEnabled", label: "Debug console logs", description: "Log [HexKit] diagnostics to the browser console (on by default while live tracking is verified)." },
 ];
 
 async function render(): Promise<void> {

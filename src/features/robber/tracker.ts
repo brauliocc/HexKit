@@ -1,67 +1,130 @@
-import { parseRobberLogText, calculateRobberStats, rowTextWithAlts, type PlayerRobberStats, type RobberEvent } from "./parser";
+import {
+  calculateRobberStats,
+  isRobberCandidateRow,
+  robberEventKey,
+  robberEventsFromRowTexts,
+  rowTextWithAlts,
+  type PlayerRobberStats,
+  type RobberEvent,
+} from "./parser";
+import { mergeRollSequences } from "../dice/stream";
+import { hexkitLog, hexkitLogThrottled } from "../../shared/debug";
 
-/** Append-only log-stream accumulation (virtualized log safe): keep the
- * maximum observed count per event fingerprint, never shrink. */
+/**
+ * Robber tracking from the game log stream.
+ *
+ * Dec 21 rewrite: the previous version scanned every div/li/p in
+ * document.body every second and walked each subtree — expensive, and it
+ * silently produced no rows live while seeded tests passed. This version
+ * uses the same feed discovery + [data-index] row shape as the dice
+ * tracker (known to work live), append-only sequence-merge dedup (so
+ * virtualized scrollback never double-counts and repeated identical
+ * steals still count), and logs each stage under [HexKit] [ROBBER].
+ */
 export class RobberTracker {
-  private counts = new Map<string, { event: RobberEvent; count: number }>();
+  private events: RobberEvent[] = [];
+  private eventKeys: string[] = [];
+  private lastRollSum: number | null = null;
+  private loggedRows = new Set<string>();
+  private observer: MutationObserver | null = null;
   private interval: number | null = null;
-  constructor(private root: HTMLElement, private listener: (stats: PlayerRobberStats[]) => void) {}
+  private observedRoot: HTMLElement | null = null;
+
+  constructor(
+    private rootOrGetter: HTMLElement | (() => HTMLElement | null),
+    private listener: (stats: PlayerRobberStats[]) => void,
+  ) {}
+
   start(): void {
+    hexkitLog("ROBBER", "tracker started");
     this.scan();
+    this.emit();
     this.interval = window.setInterval(() => this.scan(), 1000);
   }
-  stop(): void { if (this.interval !== null) window.clearInterval(this.interval); this.interval = null; }
-  reset(): void { this.counts.clear(); this.emit(); }
-  private scan(): void {
-    const seen = new Map<string, { event: RobberEvent; count: number }>();
-    let lastRollSum: number | null = null;
-    for (const el of Array.from(this.root.querySelectorAll<HTMLElement>("div, li, p"))) {
-      const rawText = (el.textContent ?? "").trim();
-      const dice = Array.from(el.querySelectorAll<HTMLImageElement>("img"))
-        .map((i) => i.alt.match(/^dice_(\d)$/)?.[1]).filter(Boolean).map(Number);
-      if (/rolled/i.test(rawText) && dice.length === 2 && rawText.length < 80) lastRollSum = dice[0] + dice[1];
-      const got = rawText.match(/^(.+?)\s+got\b/i);
-      if (got && lastRollSum !== null && rawText.length < 120 &&
-          !Array.from(el.children).some((c) => /\bgot\b/i.test(c.textContent ?? ""))) {
-        const resources: Record<string, number> = {};
-        const alts = Array.from(el.querySelectorAll<HTMLImageElement>("img")).map((i) => i.alt);
-        const words = [...alts, ...rawText.split(/\s+/)];
-        for (const w of words) {
-          const r = w.toLowerCase();
-          if (["lumber","brick","wool","grain","ore"].includes(r)) resources[r] = (resources[r] ?? 0) + 1;
-        }
-        // Text words double-count img alts in mock/plain rows: prefer alts.
-        const altResources: Record<string, number> = {};
-        for (const a of alts) { const r = a.toLowerCase(); if (["lumber","brick","wool","grain","ore"].includes(r)) altResources[r] = (altResources[r] ?? 0) + 1; }
-        const event: RobberEvent = { kind: "production", player: got[1].trim(), rollSum: lastRollSum, resources: Object.keys(altResources).length ? altResources : resources };
-        if (Object.keys(event.resources).length) {
-          const key = JSON.stringify(event);
-          const cur = seen.get(key);
-          seen.set(key, { event, count: (cur?.count ?? 0) + 1 });
-        }
-        continue;
-      }
-      if (el.closest("#hexkit-overlay-host")) continue;
-      const text = rowTextWithAlts(el);
-      if (text.length > 160) continue;
-      const event = parseRobberLogText(text);
-      if (!event) continue;
-      // Minimal element only: skip ancestors containing a matching child.
-      if (Array.from(el.children).some((c) => c instanceof HTMLElement && parseRobberLogText(rowTextWithAlts(c)))) continue;
-      const key = JSON.stringify(event);
-      const cur = seen.get(key);
-      seen.set(key, { event, count: (cur?.count ?? 0) + 1 });
-    }
-    let changed = false;
-    for (const [key, value] of seen) {
-      const prev = this.counts.get(key);
-      if (!prev || value.count > prev.count) { this.counts.set(key, value); changed = true; }
-    }
-    if (changed) this.emit();
+
+  stop(): void {
+    if (this.interval !== null) window.clearInterval(this.interval);
+    this.interval = null;
+    this.observer?.disconnect();
+    this.observer = null;
+    this.observedRoot = null;
+    hexkitLog("ROBBER", "tracker stopped");
   }
+
+  reset(): void {
+    this.events = [];
+    this.eventKeys = [];
+    this.loggedRows.clear();
+    this.emit();
+    hexkitLog("ROBBER", "tracker reset");
+  }
+
+  private feedRoot(): HTMLElement | null {
+    return typeof this.rootOrGetter === "function" ? this.rootOrGetter() : this.rootOrGetter;
+  }
+
+  private rowElements(root: HTMLElement): HTMLElement[] {
+    const indexed = Array.from(root.querySelectorAll<HTMLElement>("[data-index]"))
+      .filter((el) => !el.closest("#hexkit-overlay-host"));
+    if (indexed.length > 0) return indexed;
+    // Fallback (mock/plain markup): minimal div/li/p rows only.
+    const all = Array.from(root.querySelectorAll<HTMLElement>("div, li, p"))
+      .filter((el) => !el.closest("#hexkit-overlay-host"))
+      .filter((el) => (el.textContent ?? "").trim().length <= 160);
+    return all.filter((el) => !all.some((other) => other !== el && el.contains(other)));
+  }
+
+  private scan(): void {
+    const root = this.feedRoot();
+    if (!root) {
+      hexkitLogThrottled("ROBBER", "no game feed root found yet; waiting");
+      return;
+    }
+    if (root !== this.observedRoot) {
+      this.observer?.disconnect();
+      this.observedRoot = root;
+      this.observer = new MutationObserver(() => this.scan());
+      this.observer.observe(root, { childList: true, subtree: true, characterData: true });
+      hexkitLog("ROBBER", "observing game feed root", {
+        tag: root.tagName,
+        className: typeof root.className === "string" ? root.className.slice(0, 80) : "",
+        indexedRows: root.querySelectorAll("[data-index]").length,
+      });
+    }
+
+    const texts = this.rowElements(root).map((el) => rowTextWithAlts(el));
+    for (const text of texts) {
+      if (isRobberCandidateRow(text) && !this.loggedRows.has(text)) {
+        this.loggedRows.add(text);
+        hexkitLog("LOG", `row: ${text}`);
+      }
+    }
+
+    const { events: visible, lastRollSum, skipped } = robberEventsFromRowTexts(texts, this.lastRollSum);
+    if (lastRollSum !== null) this.lastRollSum = lastRollSum;
+    for (const reason of skipped) hexkitLogThrottled("ROBBER", `skipped ${reason}`, 60000);
+
+    const visibleKeys = visible.map(robberEventKey);
+    const merged = mergeRollSequences(this.eventKeys, visibleKeys);
+    const appended = merged.length - this.eventKeys.length;
+    if (appended <= 0) {
+      hexkitLogThrottled(
+        "ROBBER",
+        `scan: ${texts.length} rows, ${visible.length} robber events visible, ${this.events.length} recorded (no new)`,
+        30000,
+      );
+      return;
+    }
+    const newEvents = visible.slice(visible.length - appended);
+    this.events.push(...newEvents);
+    this.eventKeys = merged;
+    for (const event of newEvents) hexkitLog("ROBBER", "event recorded", event);
+    this.emit();
+  }
+
   private emit(): void {
-    const events: RobberEvent[] = [];
-    for (const { event, count } of this.counts.values()) for (let i = 0; i < count; i++) events.push(event);
-    this.listener(calculateRobberStats(events));
+    const stats = calculateRobberStats(this.events);
+    hexkitLog("ROBBER", `state: ${this.events.length} events`, stats);
+    this.listener(stats);
   }
 }

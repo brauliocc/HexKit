@@ -11,6 +11,7 @@ import { findDiceHistoryRoot, findGameEndSignal, hasVisibleGameEndText } from ".
 import { HexKitOverlay } from "./ui/overlay";
 import { detectPromptState } from "../shared/prompt";
 import { isTypingTarget, shouldOverrideFullscreenKey } from "../shared/keyboard";
+import { hexkitLog, setDebugLogsEnabled } from "../shared/debug";
 
 const SUPPORTED_HOSTS = new Set(["colonist.io", "www.colonist.io"]);
 
@@ -21,6 +22,13 @@ async function start(): Promise<void> {
 
   const initialSettings = await loadSettings();
   let settings: Settings = initialSettings;
+  setDebugLogsEnabled(settings.debugLogsEnabled);
+  hexkitLog("INIT", "HexKit content script started", {
+    robberTrackingEnabled: settings.robberTrackingEnabled,
+    turnTimerEnabled: settings.turnTimerEnabled,
+    autoRejectTrades: settings.autoRejectTrades,
+    autoRollDice: settings.autoRollDice,
+  });
   let tracker: DiceTracker | null = null;
   let turnTimerTracker: TurnTimerTracker | null = null;
   let robberTracker: RobberTracker | null = null;
@@ -32,7 +40,9 @@ async function start(): Promise<void> {
 
   const overlay = new HexKitOverlay(settings, async (patch) => {
     settings = await saveSettings(patch);
+    setDebugLogsEnabled(settings.debugLogsEnabled);
     overlay.update(settings);
+    scheduleDiscovery();
   },
   () => {
     tracker?.reset();
@@ -193,10 +203,26 @@ async function start(): Promise<void> {
       overlay.setTurnTimerStats(stats);
     });
     turnTimerTracker.start();
-    if (settings.robberTrackingEnabled && !robberTracker) {
-      robberTracker = new RobberTracker(document.body, (stats) => overlay.setRobberStats(stats));
-      robberTracker.start();
+  };
+
+  // Robber tracker has its own lifecycle. It was previously created only
+  // inside attachTurnTimer(), so disabling the turn timer (or enabling
+  // robber tracking after the timer started) meant it never ran at all.
+  const attachRobber = (): void => {
+    if (!settings.robberTrackingEnabled) {
+      if (robberTracker) {
+        robberTracker.stop();
+        robberTracker = null;
+        overlay.setRobberStats([]);
+      }
+      return;
     }
+    if (robberTracker) return;
+    robberTracker = new RobberTracker(
+      () => findDiceHistoryRoot() ?? document.body,
+      (stats) => overlay.setRobberStats(stats),
+    );
+    robberTracker.start();
   };
 
   const attachAutoRoll = (): void => {
@@ -247,6 +273,7 @@ async function start(): Promise<void> {
       if (promptState) overlay.setSummaryState(promptState);
       attachTracker();
       attachTurnTimer();
+      attachRobber();
       attachAutoRoll();
       attachTradeObserver();
       maybeFinalizeGame();
@@ -255,12 +282,14 @@ async function start(): Promise<void> {
 
   attachTracker();
   attachTurnTimer();
+  attachRobber();
   attachAutoRoll();
   attachTradeObserver();
   maybeFinalizeGame();
 
   const unsubscribe = subscribeToSettings((changedSettings) => {
     settings = sanitizeSettings({ ...settings, ...changedSettings });
+    setDebugLogsEnabled(settings.debugLogsEnabled);
     overlay.update(settings);
     scheduleDiscovery();
   });
@@ -287,6 +316,8 @@ async function start(): Promise<void> {
     unsubscribe();
     stopTracker();
     stopTurnTimerTracker();
+    robberTracker?.stop();
+    robberTracker = null;
     stopAutoRollTracker();
     stopTradeObserver();
     document.removeEventListener("fullscreenchange", handleFullscreenChange);

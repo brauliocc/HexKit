@@ -14,6 +14,7 @@ export type Settings = {
   showDeviation: boolean;
   turnTimerEnabled: boolean;
   robberTrackingEnabled: boolean;
+  debugLogsEnabled: boolean;
   panelX: number;
   panelY: number;
   panelMinimized: boolean;
@@ -34,6 +35,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showDeviation: true,
   turnTimerEnabled: true,
   robberTrackingEnabled: true,
+  debugLogsEnabled: true,
   panelX: -1, // -1 means not set (auto-position)
   panelY: -1,
   panelMinimized: false,
@@ -54,6 +56,7 @@ const BOOLEAN_KEYS: Array<keyof Settings> = [
   "showDeviation",
   "turnTimerEnabled",
   "robberTrackingEnabled",
+  "debugLogsEnabled",
   "panelMinimized",
 ];
 

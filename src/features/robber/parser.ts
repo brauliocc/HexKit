@@ -122,10 +122,82 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
 export function rowTextWithAlts(el: HTMLElement): string {
   const parts: string[] = [];
   const walk = (node: Node): void => {
-    if (node.nodeType === Node.TEXT_NODE) parts.push(node.textContent ?? "");
-    else if (node instanceof HTMLImageElement) parts.push(node.alt);
+    if (node.nodeType === 3) parts.push(node.textContent ?? "");
+    else if ((node as HTMLElement).tagName === "IMG") parts.push((node as HTMLImageElement).alt ?? "");
     else node.childNodes.forEach(walk);
   };
   walk(el);
   return parts.join(" ").replace(/\s+/g, " ").trim();
+}
+
+/** Strip log-row avatar alt text glued to names ("Player avatarAndrew231"). */
+export function cleanLogName(name: string): string {
+  return name.replace(/^player avatar\s*/i, "").trim();
+}
+
+const CANDIDATE_ROW = /\b(stole|robber|knight|blocked|rolled|got)\b/i;
+export function isRobberCandidateRow(text: string): boolean {
+  return CANDIDATE_ROW.test(text);
+}
+
+/**
+ * Pure row-stream -> robber events. Input is interleaved row text
+ * (text nodes + img alts in DOM order, see rowTextWithAlts), in log order.
+ * Roll rows set the production context; "NAME got [resources]" rows become
+ * production events for adjacency inference. `initialRollSum` carries the
+ * last roll seen in a previous window (virtualized log).
+ */
+export function robberEventsFromRowTexts(
+  texts: readonly string[],
+  initialRollSum: number | null = null,
+): { events: RobberEvent[]; lastRollSum: number | null; skipped: string[] } {
+  const events: RobberEvent[] = [];
+  const skipped: string[] = [];
+  let lastRollSum = initialRollSum;
+  for (const raw of texts) {
+    const text = raw.replace(/\s+/g, " ").trim();
+    if (!text || text.length > 160) continue;
+    const dice = [...text.matchAll(/\bdice_(\d)\b/g)].map((m) => Number(m[1]));
+    if (/\brolled\b/i.test(text) && dice.length === 2) {
+      lastRollSum = dice[0] + dice[1];
+      continue;
+    }
+    const got = text.match(/^(.+?)\s+got\s+(.+)$/i);
+    if (got && !/got .+ from /i.test(text)) {
+      const resources: Record<string, number> = {};
+      for (const word of got[2].toLowerCase().split(/[^a-z]+/)) {
+        if (RESOURCES.includes(word)) resources[word] = (resources[word] ?? 0) + 1;
+      }
+      if (Object.keys(resources).length > 0) {
+        if (lastRollSum !== null) {
+          events.push({ kind: "production", player: cleanLogName(got[1]), rollSum: lastRollSum, resources });
+        } else {
+          skipped.push(`production without roll context: ${text}`);
+        }
+        continue;
+      }
+    }
+    const event = parseRobberLogText(text);
+    if (event) {
+      if (event.kind === "steal") {
+        event.thief = cleanLogName(event.thief);
+        event.victim = cleanLogName(event.victim);
+      } else if ("player" in event) {
+        event.player = cleanLogName(event.player);
+      }
+      events.push(event);
+    } else if (/\b(stole|robber|knight|blocked)\b/i.test(text)) {
+      skipped.push(`unparsed candidate row: ${text}`);
+    }
+  }
+  return { events, lastRollSum, skipped };
+}
+
+export function robberEventKey(event: RobberEvent): string {
+  // Production rollSum is context-dependent (virtualized window may lose
+  // the roll row); exclude it so the same row keys identically across scans.
+  if (event.kind === "production") {
+    return JSON.stringify({ kind: event.kind, player: event.player, resources: event.resources });
+  }
+  return JSON.stringify(event);
 }

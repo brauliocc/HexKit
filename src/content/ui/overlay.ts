@@ -43,6 +43,7 @@ const FEATURE_LABELS: Array<{ key: keyof Settings; label: string; description: s
   { key: "showDeviation", label: "Show deviation indicators", description: "Show above-normal, average, or below-normal status and the difference." },
   { key: "turnTimerEnabled", label: "Turn timer", description: "Track how long each player takes per turn." },
   { key: "robberTrackingEnabled", label: "Robber tracker", description: "Track steals, robber blocks and resources missed (from game log)." },
+  { key: "debugLogsEnabled", label: "Debug console logs", description: "Log [HexKit] diagnostics to the browser console. On by default while live tracking is being verified; turn off to silence." },
 ];
 
 export class HexKitOverlay {
@@ -584,7 +585,7 @@ export class HexKitOverlay {
     const tile = players.find((p) => p.playerName === "Robber (tile)");
     const real = players.filter((p) => p.playerName !== "Robber (tile)");
     body.innerHTML = real.length === 0
-      ? `<tr><td class="empty-cell" colspan="3">No robber events recorded yet.</td></tr>`
+      ? `<tr><td class="empty-cell" colspan="4">No robber events recorded yet.</td></tr>`
       : real.map((p) => `<tr><th scope="row">${escapeText(p.playerName)}</th><td>${p.blocks}</td><td>${p.stolenCards}</td><td>${p.resourcesMissed}</td></tr>`).join("");
     if (summary) {
       const missed = tile ? Object.entries(tile.missedByResource).map(([r, q]) => `${q} ${r}`).join(", ") : "";
@@ -1195,11 +1196,13 @@ const STYLES = `
   .turn-timer-card { border: 1px solid var(--hexkit-border); border-radius: 13px; margin: 0 14px 10px; }
   .turn-timer-card[hidden] { display: none; }
   .dice-card-heading .current-turn-display { font-size: 13px; color: var(--hexkit-accent); }
-  .current-turn-active { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--hexkit-accent-soft); border-radius: 8px; margin: 0 12px 8px; }
-  .current-turn-label { font-size: 11px; color: var(--hexkit-muted); }
-  .current-turn-player { font-size: 13px; font-weight: 700; }
-  .current-turn-time { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--hexkit-text); background: var(--hexkit-surface-strong); padding: 2px 8px; border-radius: 4px; }
-  .current-turn-number { font-size: 11px; color: var(--hexkit-muted); }
+  .current-turn-active { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 12px; background: var(--hexkit-accent-soft); border-radius: 8px; margin: 0 12px 8px; }
+  .current-turn-label { font-size: 11px; color: var(--hexkit-muted); white-space: nowrap; }
+  .current-turn-player { font-size: 13px; font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .current-turn-number { font-size: 11px; color: var(--hexkit-muted); white-space: nowrap; margin-left: auto; }
+  /* Time pill takes its own full-width line and never wraps token-by-token
+     ("1m 1s / total · / 1m 1s / active" squish, Dec 21). */
+  .current-turn-time { flex: 1 1 100%; order: 4; white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--hexkit-text); background: var(--hexkit-surface-strong); padding: 4px 10px; border-radius: 4px; text-align: center; }
   .current-turn-waiting { display: flex; align-items: center; gap: 8px; padding: 8px 12px; color: var(--hexkit-muted); }
   .turn-timer-table-body tr.current-turn-row { background: var(--hexkit-accent-soft); }
   .turn-timer-table-body .current-badge { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--hexkit-accent); margin-left: 6px; vertical-align: middle; animation: pulse 1.5s ease-in-out infinite; }

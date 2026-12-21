@@ -434,7 +434,7 @@ export function countResourceAlts(alts: string[]): ResourceMap {
   return result;
 }
 
-export function parseWantsToGiveRow(row: HTMLElement): { offered: ResourceMap; requested: ResourceMap } | null {
+export function parseWantsToGiveRow(row: HTMLElement): { offered: ResourceMap; requested: ResourceMap; offerer: string | null } | null {
   const text = row.textContent ?? "";
   if (!/wants to give/i.test(text)) return null;
   // Separator is often a bare text node "for". (Previous element search
@@ -458,7 +458,8 @@ export function parseWantsToGiveRow(row: HTMLElement): { offered: ResourceMap; r
   const after = images.filter((img) => Boolean(separator!.compareDocumentPosition(img) & Node.DOCUMENT_POSITION_FOLLOWING));
   const offered = countResourceAlts(before.map((i) => `${i.alt} ${i.src}`));
   const requested = countResourceAlts(after.map((i) => `${i.alt} ${i.src}`));
-  return Object.keys(requested).length > 0 ? { offered, requested } : null;
+  const offerer = text.match(/^\s*(?:player avatar\s*)?(.+?)\s*wants to give/i)?.[1]?.trim() ?? null;
+  return Object.keys(requested).length > 0 ? { offered, requested, offerer } : null;
 }
 
 export function findLatestTradeLogRow(root: ParentNode): HTMLElement | null {

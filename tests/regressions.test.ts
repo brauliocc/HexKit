@@ -360,3 +360,83 @@ describe("robber bot name normalization", () => {
     expect(parseRobberLogText("botBonney stole Resource Card from Schick")?.kind).toBe("steal");
   });
 });
+
+import {
+  robberEventsFromRowTexts,
+  robberEventKey,
+  rowTextWithAlts,
+} from "../src/features/robber/parser";
+import { tradeOfferFingerprint } from "../src/features/trades/observer";
+import { DEFAULT_SETTINGS, sanitizeSettings } from "../src/shared/settings";
+
+describe("robber live sequence Dec 21 (botRonn steals from Asare)", () => {
+  // Verbatim interleaved row text from Braulio's live game.
+  const rows = [
+    "botRonn moved Robber robber to prob_4 grain tile",
+    "botRonn stole Resource Card from Asare",
+    "botAsare rolled dice_4 dice_4",
+    "Player avatarAndrew231 got Ore",
+    "botRonn got Lumber",
+    "botAsare wants to give Wool for Ore",
+    "botAsare gave Wool and got Ore from Andrew231",
+    "botAsare built a City city (+1 VP)",
+    "Player avatarAndrew231 rolled dice_4 dice_4",
+    "Player avatarAndrew231 got Ore",
+    "botRonn got Lumber",
+    "Player avatarAndrew231 built a City city (+1 VP)",
+    "Player avatarGame Paused",
+  ];
+  it("produces a botAsare row with Stolen=1", () => {
+    const { events, skipped } = robberEventsFromRowTexts(rows);
+    expect(skipped).toEqual([]);
+    const stats = calculateRobberStats(events);
+    const asare = stats.find((p) => /asare/i.test(p.playerName))!;
+    expect(asare).toBeDefined();
+    // Display name upgrades to botAsare once that form appears in a
+    // production/steal row; the row itself must exist now.
+    expect(asare.playerName).toBe("Asare");
+    expect(asare.stolenCards).toBe(1);
+    expect(stats.some((p) => p.playerName === "botRonn")).toBe(true);
+    expect(stats.some((p) => p.playerName === "Andrew231")).toBe(true);
+    // Trade-completion row must not become production.
+    expect(events.filter((e) => e.kind === "production" && e.player === "botAsare")).toEqual([]);
+  });
+  it("rescan of same window adds nothing; repeat steal counts", () => {
+    const first = robberEventsFromRowTexts(rows).events;
+    const keys = first.map(robberEventKey);
+    expect(mergeRollSequences(keys, keys)).toEqual(keys);
+    const again = robberEventsFromRowTexts([
+      ...rows.slice(8),
+      "botRonn moved Robber robber to prob_4 grain tile",
+      "botRonn stole Resource Card from Asare",
+    ]).events.map(robberEventKey);
+    expect(mergeRollSequences(keys, again).length).toBe(keys.length + 2);
+  });
+  it("rowTextWithAlts interleaves text and img alts in DOM order", () => {
+    const text = (t: string) => ({ nodeType: 3, textContent: t, childNodes: [] });
+    const img = (alt: string) => ({ nodeType: 1, tagName: "IMG", alt, textContent: "", childNodes: [] });
+    const row = {
+      nodeType: 1, tagName: "DIV", textContent: "",
+      childNodes: [text("botRonn moved Robber "), img("robber"), text(" to "), img("prob_4"), img("grain tile")],
+    };
+    expect(rowTextWithAlts(row as never)).toBe("botRonn moved Robber robber to prob_4 grain tile");
+  });
+});
+
+describe("auto-reject offer fingerprint", () => {
+  it("identical repeat offer fingerprints match; different offers differ", () => {
+    const a = tradeOfferFingerprint("botAsare", { wool: 1 }, { ore: 1 });
+    const b = tradeOfferFingerprint("botAsare", { wool: 1 }, { ore: 1 });
+    const c = tradeOfferFingerprint("botAsare", { wool: 2 }, { ore: 1 });
+    expect(a).toBe(b);
+    expect(a).not.toBe(c);
+  });
+});
+
+describe("debug logs setting", () => {
+  it("defaults on and can be turned off", () => {
+    expect(DEFAULT_SETTINGS.debugLogsEnabled).toBe(true);
+    expect(sanitizeSettings({ debugLogsEnabled: false }).debugLogsEnabled).toBe(false);
+    expect(sanitizeSettings({}).debugLogsEnabled).toBe(true);
+  });
+});
