@@ -3,7 +3,8 @@ import { DiceTracker } from "../features/dice/tracker";
 import { TradeObserver } from "../features/trades/observer";
 import { TurnTimerTracker } from "../features/turn-timer";
 import { RobberTracker } from "../features/robber/tracker";
-import { AutoRollTracker } from "../features/auto-roll";
+import { AutoRollTracker, getCurrentUserName } from "../features/auto-roll";
+import { setLocalPlayerName, getLocalPlayerName } from "../shared/player-name";
 import type { DiceStats } from "../features/dice/types";
 import type { TurnTimerStats } from "../features/turn-timer/types";
 import { loadSettings, sanitizeSettings, saveSettings, subscribeToSettings, type Settings } from "../shared/settings";
@@ -261,6 +262,19 @@ async function start(): Promise<void> {
     }
   };
 
+  // Log rows call the local player "You" while other rows use the real
+  // username; register it so canonical names merge the two (no phantom
+  // "You" row). Re-checked on discovery: the username element may only
+  // appear once a game loads.
+  const refreshLocalPlayerName = (): void => {
+    if (!document.body) return;
+    const name = getCurrentUserName(document.body);
+    if (name && name !== getLocalPlayerName()) {
+      setLocalPlayerName(name);
+      hexkitLog("INIT", `local player is ${getLocalPlayerName()} (log rows saying "You" map to this name)`);
+    }
+  };
+
   const scheduleDiscovery = (): void => {
     if (discoveryTimer !== undefined) {
       window.clearTimeout(discoveryTimer);
@@ -269,6 +283,7 @@ async function start(): Promise<void> {
       discoveryTimer = undefined;
       // Chat expansion rebuilds chat DOM (header removed, textbox appears):
       // retry discovery on mutation.
+      refreshLocalPlayerName();
       const promptState = document.body ? detectPromptState(document.body) : null;
       if (promptState) overlay.setSummaryState(promptState);
       attachTracker();
@@ -280,6 +295,7 @@ async function start(): Promise<void> {
     }, 150);
   };
 
+  refreshLocalPlayerName();
   attachTracker();
   attachTurnTimer();
   attachRobber();

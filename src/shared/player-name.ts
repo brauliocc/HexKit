@@ -6,7 +6,32 @@
  * Resource Card from Capon"). Keying stats by the raw string split one
  * player into duplicate rows live (Dec 21). Every tracker must key by
  * canonicalPlayerKey and display displayPlayerName.
+ *
+ * The local player is also "You" in log rows ("You stole Grain from
+ * Ellan", "Player avatarYou ...") while production/player-list rows use
+ * the real username — that split Andrew231 and a phantom "You" row in
+ * the robber table live (Dec 21, steal4597). Once the content script
+ * learns the local username it registers it here, and "You" resolves to
+ * it everywhere canonical/display names are used (robber, dice luck,
+ * timer, trades). A human actually named "You" in another seat would
+ * only collide if the local username were also registered — Colonist's
+ * log "You" always means the local player, so that mapping is correct.
  */
+let localPlayerName: string | null = null;
+
+export function setLocalPlayerName(name: string | null): void {
+  if (!name) {
+    localPlayerName = null;
+    return;
+  }
+  const cleaned = name.replace(/^player avatar\s*/i, "").replace(/\s+/g, " ").trim();
+  if (!cleaned || /^you$/i.test(cleaned)) return;
+  localPlayerName = cleaned.replace(/^[Bb][Oo][Tt](?:[\s_-]+|(?=[A-Z]))/, "").trim() || cleaned;
+}
+
+export function getLocalPlayerName(): string | null {
+  return localPlayerName;
+}
 export function displayPlayerName(name: string): string {
   const cleaned = name
     .replace(/^player avatar\s*/i, "")
@@ -16,7 +41,9 @@ export function displayPlayerName(name: string): string {
   // A human name merely starting with the letters b-o-t ("Botanist")
   // is kept: the prefix only strips before a separator or a capital.
   const stripped = cleaned.replace(/^[Bb][Oo][Tt](?:[\s_-]+|(?=[A-Z]))/, "").trim();
-  return stripped || cleaned;
+  const display = stripped || cleaned;
+  if (/^you$/i.test(display) && localPlayerName) return localPlayerName;
+  return display;
 }
 
 export function canonicalPlayerKey(name: string): string {

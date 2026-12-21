@@ -48,7 +48,31 @@ export type PlayerRobberStats = {
   missedByResource: Record<string, number>;
 };
 
+/**
+ * Indices of robberPlaced events that duplicate the current placement.
+ * Live Dec 21 (steal4597): Ellan, victim on 6-lumber, got Blocked 1 at
+ * placement, then Blocked 1->2 on the first blocked 6 roll with no new
+ * placement — the placement was credited twice (a re-emitted/duplicated
+ * placement event in the merged stream). The robber cannot be placed on
+ * the tile it already sits on, so a robberPlaced for the same tile with
+ * no intervening placement on a different tile is the same placement:
+ * Blocked (and robberMoves) count once per placement per player, while
+ * Missed still counts per blocked roll. Moving away and back (an
+ * intervening different tile) is a new placement and counts again.
+ */
+export function duplicatePlacementIndices(events: readonly RobberEvent[]): Set<number> {
+  const dup = new Set<number>();
+  let currentTile: string | null = null;
+  events.forEach((e, i) => {
+    if (e.kind !== "robberPlaced") return;
+    if (e.tile === currentTile) dup.add(i);
+    else currentTile = e.tile;
+  });
+  return dup;
+}
+
 export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobberStats[] {
+  const duplicatePlacements = duplicatePlacementIndices(events);
   const by = new Map<string, PlayerRobberStats>();
   const get = (name: string): PlayerRobberStats => {
     // "bot Capon" (player list/production) vs "Capon" (steal rows) vs
@@ -62,12 +86,12 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
     }
     return s;
   };
-  for (const e of events) {
+  events.forEach((e, eventIndex) => {
     if (e.kind === "steal") {
       const v = get(e.victim); v.stolenFromTimes += 1; v.stolenCards += e.cards;
       get(e.thief).stealsMade += 1;
     } else if (e.kind === "robberMoved" || e.kind === "robberPlaced") {
-      get(e.player).robberMoves += 1;
+      if (!duplicatePlacements.has(eventIndex)) get(e.player).robberMoves += 1;
     } else if (e.kind === "knight") {
       get(e.player).knightsUsed += 1;
     } else if (e.kind === "tileBlocked" || e.kind === "production" || e.kind === "noSteal") {
@@ -78,7 +102,7 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
       v.resourcesMissed += e.count;
       if (e.resource) v.missedByResource[e.resource] = (v.missedByResource[e.resource] ?? 0) + e.count;
     }
-  }
+  });
   // Adjacency inference: production on roll N of resource R implies the
   // player sits on an N/R tile; amount = max observed (1 settlement,
   // 2 city, multiples for several settlements). Duplicate N/R hexes are
@@ -126,19 +150,22 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
   // so it credits no Blocked and its blocked rolls credit no Missed, even
   // if production inference later suggests adjacency (built afterwards).
   let placementEmpty = false;
-  for (const e of events) {
+  events.forEach((e, eventIndex) => {
     if (e.kind === "robberPlaced") {
+      // Same placement re-emitted: Blocked already credited; do not
+      // credit again (Missed below still counts per blocked roll).
+      if (duplicatePlacements.has(eventIndex)) return;
       placementEmpty = false;
       // Peek: a noSteal immediately following voids this placement. The
       // steal/no-steal row always directly follows the move row in the log.
       const idx = events.indexOf(e);
       if (events[idx + 1]?.kind === "noSteal") placementEmpty = true;
-      if (placementEmpty) continue;
+      if (placementEmpty) return;
       for (const playerKey of unblocked.keys()) {
         if (effectiveMissed(playerKey, e.tile) > 0) get(playerKey).blocks += 1;
       }
     } else if (e.kind === "tileBlocked") {
-      if (placementEmpty) continue;
+      if (placementEmpty) return;
       for (const playerKey of unblocked.keys()) {
         const amount = effectiveMissed(playerKey, e.tile);
         if (amount > 0) {
@@ -148,7 +175,7 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
         }
       }
     }
-  }
+  });
   return [...by.values()]
     .filter((p) => p.playerName !== "Robber (tile)")
     .sort((a, b) => a.playerName.localeCompare(b.playerName));

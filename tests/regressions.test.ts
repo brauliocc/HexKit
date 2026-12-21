@@ -683,3 +683,72 @@ describe("auto-reject decline is a block toggle (Dec 21 live)", () => {
     expect(t.shouldClickDecline(unaffordable)).toBe(false);
   });
 });
+
+import { setLocalPlayerName } from "../src/shared/player-name";
+
+describe("Dec 21 steal4597: You row, Blocked double-count, auto-roll veto", () => {
+  it("'You' resolves to the local player: no phantom You row", () => {
+    setLocalPlayerName("Andrew231");
+    try {
+      expect(displayPlayerName("You")).toBe("Andrew231");
+      expect(displayPlayerName("Player avatarYou")).toBe("Andrew231");
+      expect(canonicalPlayerKey("You")).toBe(canonicalPlayerKey("Andrew231"));
+      const { events } = robberEventsFromRowTexts([
+        "Andrew231 rolled dice_4 dice_4",
+        "Andrew231 got Ore",
+        "Andrew231 moved Robber robber to prob_6 lumber tile",
+        "You stole Grain from Ellan",
+      ]);
+      const stats = calculateRobberStats(events);
+      expect(stats.find((p) => p.playerName === "You")).toBeUndefined();
+      expect(stats.filter((p) => p.playerName === "Andrew231")).toHaveLength(1);
+      const ellan = stats.find((p) => p.playerName === "Ellan")!;
+      expect(ellan.stolenCards).toBe(1);
+      expect(ellan.blocks).toBe(1);
+    } finally {
+      setLocalPlayerName(null);
+    }
+    // Unregistered (e.g. before username known): "You" stays literal.
+    expect(displayPlayerName("You")).toBe("You");
+  });
+
+  it("Blocked counts once per placement; Missed per blocked roll (Ellan 6-lumber)", () => {
+    // Exact live shape, including the duplicated placement event that
+    // re-credited Blocked on the first blocked roll.
+    const { events } = robberEventsFromRowTexts([
+      "Celik moved Robber robber to prob_6 lumber tile",
+      "Celik stole Resource Card from Ellan",
+      "Ellan rolled dice_3 dice_3",
+      "prob_6 lumber tile is blocked by the Robber. No Lumber was produced",
+      // Duplicated/re-emitted placement for the same tile (no move away):
+      "Celik moved Robber robber to prob_6 lumber tile",
+      "Ellan rolled dice_2 dice_4",
+      "prob_6 lumber tile is blocked by the Robber. No Lumber was produced",
+    ]);
+    const ellan = calculateRobberStats(events).find((p) => p.playerName === "Ellan")!;
+    expect(ellan.blocks).toBe(1);
+    expect(ellan.resourcesMissed).toBe(2);
+    expect(ellan.missedByResource.lumber).toBe(2);
+  });
+
+  it("production-inferred adjacency also gets Blocked once per placement", () => {
+    const { events } = robberEventsFromRowTexts([
+      "Ellan rolled dice_3 dice_3",
+      "bot Ellan got Lumber",
+      "Celik moved Robber robber to prob_6 lumber tile",
+      "Celik stole Resource Card from Andrew231",
+      "Celik moved Robber robber to prob_6 lumber tile",
+      "Ellan rolled dice_3 dice_3",
+      "prob_6 lumber tile is blocked by the Robber. No Lumber was produced",
+    ]);
+    const ellan = calculateRobberStats(events).find((p) => p.playerName === "Ellan")!;
+    expect(ellan.blocks).toBe(1);
+    expect(ellan.resourcesMissed).toBe(1);
+  });
+
+  it("auto-roll is not vetoed by 'You' or bot-prefix active-player variants", () => {
+    expect(shouldAutoRoll({ buttonFound: true, buttonEnabled: true, activePlayer: "You", currentUserName: "Andrew231" })).toBe(true);
+    expect(shouldAutoRoll({ buttonFound: true, buttonEnabled: true, activePlayer: "Player avatarAndrew231", currentUserName: "Andrew231" })).toBe(true);
+    expect(shouldAutoRoll({ buttonFound: true, buttonEnabled: true, activePlayer: "Ellan", currentUserName: "Andrew231" })).toBe(false);
+  });
+});

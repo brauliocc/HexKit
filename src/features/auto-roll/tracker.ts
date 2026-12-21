@@ -3,6 +3,8 @@ import { findRollDiceButton, isRollButtonEnabled, shouldAutoRoll, getCurrentUser
 import { findActivePlayer } from "../turn-timer/parser";
 import { clickPromptWithAncestors, findPromptElement } from "../../shared/prompt";
 import { dispatchSpaceKey, isTypingTarget, shouldSpaceRoll } from "../../shared/keyboard";
+import { hexkitLog, hexkitLogThrottled } from "../../shared/debug";
+import { setLocalPlayerName } from "../../shared/player-name";
 
 /**
  * AutoRollTracker - automatically rolls dice when it's the user's turn
@@ -21,6 +23,7 @@ export class AutoRollTracker {
   private devBought = 0;
   private devUsed = 0;
   private heldNoticeAt = 0;
+  private checkInFlight = false;
   private readonly ROLL_COOLDOWN_MS = 2000; // Prevent rapid re-rolling
   private readonly POLLING_INTERVAL_MS = 500; // Check every second
 
@@ -28,6 +31,7 @@ export class AutoRollTracker {
     this.root = root;
     this.listener = listener;
     this.currentUserName = getCurrentUserName(root);
+    if (this.currentUserName) setLocalPlayerName(this.currentUserName);
   }
 
   start(): void {
@@ -102,22 +106,52 @@ export class AutoRollTracker {
   }
 
   private async checkAndRoll(): Promise<void> {
+    // Polling (500ms) + MutationObserver can overlap while a roll attempt
+    // awaits the Space/click fallback; concurrent attempts could dispatch
+    // Space twice (second Space = End Turn) or double-click. One at a time.
+    if (this.checkInFlight) return;
+    this.checkInFlight = true;
+    try {
+      await this.checkAndRollOnce();
+    } finally {
+      this.checkInFlight = false;
+    }
+  }
+
+  private async checkAndRollOnce(): Promise<void> {
     if (!this.currentUserName) {
       this.currentUserName = getCurrentUserName(this.root);
+      if (this.currentUserName) setLocalPlayerName(this.currentUserName);
     }
 
     const rollButton = findRollDiceButton(this.root);
+    const activePlayer = findActivePlayer(this.root);
+    const buttonEnabled = rollButton !== null && isRollButtonEnabled(rollButton);
     const decision = shouldAutoRoll({
       buttonFound: rollButton !== null,
-      buttonEnabled: rollButton !== null && isRollButtonEnabled(rollButton),
-      activePlayer: findActivePlayer(this.root),
+      buttonEnabled,
+      activePlayer,
       currentUserName: this.currentUserName,
     });
+    if (rollButton) {
+      // [AUTOROLL] diagnostics (throttled): a missed roll live was
+      // indistinguishable from a correct dev-card hold. Log every stage.
+      hexkitLogThrottled("AUTOROLL",
+        `prompt seen: enabled=${buttonEnabled} active=${activePlayer ?? "?"} self=${this.currentUserName ?? "?"} decision=${decision ? "roll" : "veto"}`,
+        20000);
+    }
     if (!decision || !rollButton) {
+      if (rollButton) {
+        hexkitLogThrottled("AUTOROLL",
+          `held: ${!buttonEnabled ? "prompt disabled/already rolled" : `not own turn (active=${activePlayer ?? "?"}, self=${this.currentUserName ?? "?"})`}`,
+          20000);
+      }
       return;
     }
     this.scanDevCards();
     if (this.devBought - this.devUsed > 0) {
+      hexkitLogThrottled("AUTOROLL",
+        `held: development card in hand (bought=${this.devBought} used=${this.devUsed})`, 20000);
       // Any dev card in hand (could be a playable Knight) blocks auto-roll.
       if (Date.now() - this.heldNoticeAt > 10000) {
         this.heldNoticeAt = Date.now();
@@ -128,6 +162,7 @@ export class AutoRollTracker {
 
     const now = Date.now();
     if (now - this.lastRollTime < this.ROLL_COOLDOWN_MS) {
+      hexkitLogThrottled("AUTOROLL", "held: roll cooldown (already attempted this turn)", 20000);
       return;
     }
 
@@ -143,26 +178,30 @@ export class AutoRollTracker {
         typing: isTypingTarget(document.activeElement),
         autoRollEnabled: true,
       })) {
+        hexkitLog("AUTOROLL", "dispatching Space (Roll Dice shortcut)");
         dispatchSpaceKey(document);
         await new Promise((resolve) => window.setTimeout(resolve, 450));
         gone = !findPromptElement(this.root, "Roll Dice");
       }
       if (!gone) {
+        hexkitLog("AUTOROLL", "Space did not clear prompt; fallback click on Roll Dice");
         gone = await clickPromptWithAncestors(this.root, "Roll Dice", rollButton);
       }
       if (!gone) {
         // Prompt still present: don't count as rolled; retry next poll
         // after cooldown so we don't hammer clicks.
+        hexkitLog("AUTOROLL", "prompt still present after Space+click; will retry after cooldown");
         this.lastRollTime = now;
         return;
       }
+      hexkitLog("AUTOROLL", `rolled for ${this.currentUserName ?? "you"}`);
       this.lastRollTime = now;
       this.totalAutoRolls++;
       this.emitEvent({ type: "rolled", timestamp: now, playerName: this.currentUserName ?? "you" });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to click roll button";
       this.lastError = message;
-      console.error("[HexKit:AutoRoll] Error clicking roll button:", error);
+      hexkitLog("AUTOROLL", `error clicking roll button: ${message}`);
       this.emitEvent({ type: "error", timestamp: now, playerName: this.currentUserName ?? "you", message });
     }
   }

@@ -1,5 +1,6 @@
 import { findActivePlayer } from "../turn-timer/parser";
 import { findPromptElement } from "../../shared/prompt";
+import { canonicalPlayerKey } from "../../shared/player-name";
 
 // Selectors for the roll dice button in Colonist
 const ROLL_DICE_BUTTON_SELECTORS = [
@@ -72,8 +73,13 @@ export function shouldAutoRoll(input: {
   currentUserName: string | null;
 }): boolean {
   if (!input.buttonFound || !input.buttonEnabled) return false;
+  // "You" is the local player in Colonist surfaces, and bot-prefix /
+  // avatar variants canonicalize — a raw string compare here vetoed
+  // auto-roll for a whole turn live (prompt sat ~20s, Dec 21) when the
+  // speculative active-player selectors returned a variant name.
   if (input.activePlayer && input.currentUserName &&
-      input.activePlayer.toLowerCase() !== input.currentUserName.toLowerCase()) {
+      !/^you$/i.test(input.activePlayer.trim()) &&
+      canonicalPlayerKey(input.activePlayer) !== canonicalPlayerKey(input.currentUserName)) {
     return false;
   }
   return true;
@@ -107,7 +113,8 @@ export function isCurrentUserTurn(root: HTMLElement, currentUserName: string): b
     return false;
   }
   // Compare case-insensitively
-  return activePlayer.toLowerCase() === currentUserName.toLowerCase();
+  return /^you$/i.test(activePlayer.trim()) ||
+    canonicalPlayerKey(activePlayer) === canonicalPlayerKey(currentUserName);
 }
 
 /**
