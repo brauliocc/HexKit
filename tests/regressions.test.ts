@@ -295,12 +295,12 @@ describe("robber real log formats (Test A verbatim)", () => {
 describe("robber per-player inference", () => {
   it("blocked/missed retroactive, city amount 2", () => {
     const stats = calculateRobberStats([
+      // Adjacency: Aggri city (2 ore) on 4, Marcos settlement (1 ore).
+      { kind: "production", player: "Aggri", rollSum: 4, resources: { ore: 2 } },
+      { kind: "production", player: "Marcos", rollSum: 4, resources: { ore: 1 } },
       { kind: "robberPlaced", player: "Lorn", tile: "4 ore" },
       { kind: "tileBlocked", tile: "4 ore", resource: "ore" },
       { kind: "tileBlocked", tile: "4 ore", resource: "ore" },
-      // Adjacency learned later: Aggri city (2 ore) on 4, Marcos settlement
-      { kind: "production", player: "Aggri", rollSum: 4, resources: { ore: 2 } },
-      { kind: "production", player: "Marcos", rollSum: 4, resources: { ore: 1 } },
       { kind: "steal", thief: "Lorn", victim: "Aggri", cards: 1 },
     ]);
     const aggri = stats.find((p) => p.playerName === "Aggri")!;
@@ -335,7 +335,7 @@ describe("robber live sequence Dec 20 (alt text absent from textContent)", () =>
     expect(dustin.stolenCards).toBe(2);
     expect(dustin.blocks).toBe(1);
     expect(dustin.resourcesMissed).toBe(1);
-    expect(stats.some((p) => p.playerName === "botCard")).toBe(true);
+    expect(stats.some((p) => p.playerName === "Card")).toBe(true);
     expect(stats.some((p) => p.playerName === "Andrew231")).toBe(true);
   });
 });
@@ -349,7 +349,7 @@ describe("robber bot name normalization", () => {
       { kind: "tileBlocked", tile: "5 grain", resource: "grain" },
     ]);
     const schick = stats.find((p) => /schick/i.test(p.playerName))!;
-    expect(schick.playerName).toBe("botSchick");
+    expect(schick.playerName).toBe("Schick");
     expect(schick.stolenCards).toBe(1);
     expect(schick.blocks).toBe(1);
     expect(schick.resourcesMissed).toBe(1);
@@ -386,17 +386,15 @@ describe("robber live sequence Dec 21 (botRonn steals from Asare)", () => {
     "Player avatarAndrew231 built a City city (+1 VP)",
     "Player avatarGame Paused",
   ];
-  it("produces a botAsare row with Stolen=1", () => {
+  it("produces a single Asare row with Stolen=1", () => {
     const { events, skipped } = robberEventsFromRowTexts(rows);
     expect(skipped).toEqual([]);
     const stats = calculateRobberStats(events);
     const asare = stats.find((p) => /asare/i.test(p.playerName))!;
     expect(asare).toBeDefined();
-    // Display name upgrades to botAsare once that form appears in a
-    // production/steal row; the row itself must exist now.
     expect(asare.playerName).toBe("Asare");
     expect(asare.stolenCards).toBe(1);
-    expect(stats.some((p) => p.playerName === "botRonn")).toBe(true);
+    expect(stats.some((p) => p.playerName === "Ronn")).toBe(true);
     expect(stats.some((p) => p.playerName === "Andrew231")).toBe(true);
     // Trade-completion row must not become production.
     expect(events.filter((e) => e.kind === "production" && e.player === "botAsare")).toEqual([]);
@@ -438,5 +436,137 @@ describe("debug logs setting", () => {
     expect(DEFAULT_SETTINGS.debugLogsEnabled).toBe(true);
     expect(sanitizeSettings({ debugLogsEnabled: false }).debugLogsEnabled).toBe(false);
     expect(sanitizeSettings({}).debugLogsEnabled).toBe(true);
+  });
+});
+
+import { canonicalPlayerKey, displayPlayerName } from "../src/shared/player-name";
+import { calculatePlayerLuck } from "../src/features/dice/statistics";
+import { pickDeclineControl, stackedCounts, isInLogOrChat } from "../src/features/trades/parser";
+import { TradeWaitTracker } from "../src/features/turn-timer/tracker";
+import { robberInferenceNotes } from "../src/features/robber/parser";
+
+describe("canonical player identity (Dec 21 duplicate robber rows)", () => {
+  it("bot Capon / botCapon / Capon are one player", () => {
+    expect(displayPlayerName("bot Capon")).toBe("Capon");
+    expect(displayPlayerName("botCapon")).toBe("Capon");
+    expect(displayPlayerName("Capon")).toBe("Capon");
+    expect(displayPlayerName("Botanist")).toBe("Botanist");
+    expect(canonicalPlayerKey("bot Joel")).toBe(canonicalPlayerKey("Joel"));
+  });
+  it("steal lands on the production row, single Capon Stolen=1", () => {
+    const { events } = robberEventsFromRowTexts([
+      "bot Capon rolled dice_3 dice_3",
+      "bot Capon got Grain",
+      "bot Joel moved Robber robber to prob_6 grain tile",
+      "Joel stole Resource Card from Capon",
+      "bot Oberon got Ore",
+      "Oberon stole Resource Card from Joel",
+    ]);
+    const stats = calculateRobberStats(events);
+    const capons = stats.filter((p) => /capon/i.test(p.playerName));
+    expect(capons).toHaveLength(1);
+    expect(capons[0].playerName).toBe("Capon");
+    expect(capons[0].stolenCards).toBe(1);
+    expect(stats.filter((p) => /joel/i.test(p.playerName))).toHaveLength(1);
+    expect(stats.find((p) => p.playerName === "Joel")!.stolenCards).toBe(1);
+    expect(stats.some((p) => /^bot/i.test(p.playerName))).toBe(false);
+  });
+  it("luck and timer merge bot-prefixed forms", () => {
+    const luck = calculatePlayerLuck([
+      { id: "1", playerName: "bot Capon", total: 8, dice: [4, 4], timestamp: 0 } as never,
+      { id: "2", playerName: "Capon", total: 6, dice: [3, 3], timestamp: 1 } as never,
+    ]);
+    expect(luck).toHaveLength(1);
+    expect(luck[0]).toMatchObject({ playerName: "Capon", rolls: 2, total: 14 });
+    const timer = calculateTurnTimerStats([
+      { id: "1", playerName: "bot Capon", type: "start", timestamp: 0, turnNumber: 1 },
+      { id: "2", playerName: "Capon", type: "end", timestamp: 10000, turnNumber: 1 },
+    ], null, "bot Capon", 1);
+    expect(timer.players).toHaveLength(1);
+    expect(timer.players[0].playerName).toBe("Capon");
+    expect(timer.currentPlayer).toBe("Capon");
+  });
+});
+
+describe("duplicate-tile Blocked/Missed inference", () => {
+  it("production while blocked proves another tile: no false credit", () => {
+    const stats = calculateRobberStats([
+      { kind: "production", player: "Andrew231", rollSum: 9, resources: { grain: 1 } },
+      { kind: "robberPlaced", player: "Joel", tile: "9 grain" },
+      { kind: "tileBlocked", tile: "9 grain", resource: "grain" },
+      // Andrew still got grain on the blocked 9: his tile is the other 9.
+      { kind: "production", player: "Andrew231", rollSum: 9, resources: { grain: 1 } },
+    ]);
+    const andrew = stats.find((p) => p.playerName === "Andrew231")!;
+    expect(andrew.blocks).toBe(0);
+    expect(andrew.resourcesMissed).toBe(0);
+  });
+  it("partial production while blocked: missed is the difference", () => {
+    const events = [
+      { kind: "production", player: "Aggri", rollSum: 9, resources: { grain: 3 } },
+      { kind: "robberPlaced", player: "Joel", tile: "9 grain" },
+      { kind: "tileBlocked", tile: "9 grain", resource: "grain" },
+      { kind: "production", player: "Aggri", rollSum: 9, resources: { grain: 2 } },
+    ] as never[];
+    const aggri = calculateRobberStats(events).find((p) => p.playerName === "Aggri")!;
+    expect(aggri.blocks).toBe(1);
+    expect(aggri.resourcesMissed).toBe(1);
+    expect(robberInferenceNotes(events).join(" ")).toMatch(/another 9 grain tile/);
+  });
+});
+
+describe("decline control targeting (pencil / X / check)", () => {
+  const rect = (x: number) => ({ x, y: 100, width: 48, height: 48 });
+  it("picks the middle X of three, left of two", () => {
+    expect(pickDeclineControl([rect(0), rect(60), rect(120)])!.x).toBe(60);
+    expect(pickDeclineControl([rect(60), rect(120)])!.x).toBe(60);
+    expect(pickDeclineControl([rect(0)])).toBeNull();
+  });
+  it("log rows are excluded from panel/inventory searches", () => {
+    const el = { closest: (sel: string) => (sel.includes("data-index") ? {} : null) };
+    expect(isInLogOrChat(el as never)).toBe(true);
+  });
+});
+
+describe("inventory stacked-badge counting", () => {
+  it("badge is the count, duplicate stack renders do not inflate", () => {
+    // Live: grain reported 10, actual 4; wool/brick 3 vs actual 2.
+    expect(stackedCounts([
+      { resource: "grain", badge: 4 }, { resource: "grain", badge: 4 },
+      { resource: "wool", badge: 2 }, { resource: "brick", badge: 2 },
+    ])).toEqual({ grain: 4, wool: 2, brick: 2 });
+  });
+  it("no badges: count individual cards (discard/trade/build already reflected in hand DOM)", () => {
+    expect(stackedCounts([
+      { resource: "ore", badge: null }, { resource: "ore", badge: null },
+      { resource: "lumber", badge: null },
+    ])).toEqual({ ore: 2, lumber: 1 });
+  });
+});
+
+describe("trade-open wait state machine", () => {
+  it("pauses during a real trade, resumes on close", () => {
+    const t = new TradeWaitTracker();
+    t.update(true, 1000);
+    expect(t.isOpen).toBe(true);
+    expect(t.waitMs(6000)).toBe(5000);
+    t.update(false, 6000);
+    expect(t.isOpen).toBe(false);
+    expect(t.waitMs(20000)).toBe(5000);
+  });
+  it("stale offer into next turn does not stick (39s total / 0s active)", () => {
+    const t = new TradeWaitTracker();
+    t.update(true, 0); // Oberon's trade
+    expect(t.onTurnChange(13000, true)).toBe(13000);
+    // Andrew's turn: panel/prompt false-positive still visible.
+    t.update(true, 14000);
+    t.update(true, 30000);
+    expect(t.isOpen).toBe(false);
+    expect(t.waitMs(39000)).toBe(0);
+    // It finally closes; a genuinely new offer pauses again.
+    t.update(false, 40000);
+    t.update(true, 41000);
+    expect(t.isOpen).toBe(true);
+    expect(t.waitMs(43000)).toBe(2000);
   });
 });

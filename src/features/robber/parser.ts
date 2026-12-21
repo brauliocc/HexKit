@@ -1,11 +1,8 @@
 /**
- * Robber tracking from the game log stream.
- *
- * UNVERIFIED PATTERNS: live log wording for steal/robber/blocked events
- * has not been captured yet (browser inspection pending). Patterns below
- * are plausible Colonist phrasings; confirm against a real game log and
- * adjust. Do not treat as verified selectors.
+ * Robber tracking from the game log stream. Log phrasings verified live
+ * Dec 18-21, 2026 (steal / moved Robber to prob_N tile / blocked rows).
  */
+import { canonicalPlayerKey, displayPlayerName } from "../../shared/player-name";
 export type RobberEvent =
   | { kind: "steal"; thief: string; victim: string; cards: number }
   | { kind: "robberMoved"; player: string }
@@ -52,14 +49,15 @@ export type PlayerRobberStats = {
 export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobberStats[] {
   const by = new Map<string, PlayerRobberStats>();
   const get = (name: string): PlayerRobberStats => {
-    // Log victim "Schick" vs player "botSchick": normalize bot prefix.
-    const key = name.trim().toLowerCase().replace(/^bot(?=[a-z])/, "");
+    // "bot Capon" (player list/production) vs "Capon" (steal rows) vs
+    // "botCapon": one canonical key, stripped display name. Keying by the
+    // raw string split bots into duplicate rows live (Dec 21).
+    const key = canonicalPlayerKey(name);
     let s = by.get(key);
     if (!s) {
-      s = { playerName: name.trim(), stolenFromTimes: 0, stolenCards: 0, stealsMade: 0, robberMoves: 0, knightsUsed: 0, blocks: 0, resourcesMissed: 0, missedByResource: {} };
+      s = { playerName: displayPlayerName(name), stolenFromTimes: 0, stolenCards: 0, stealsMade: 0, robberMoves: 0, knightsUsed: 0, blocks: 0, resourcesMissed: 0, missedByResource: {} };
       by.set(key, s);
     }
-    if (/^bot/i.test(name.trim()) && !/^bot/i.test(s.playerName)) s.playerName = name.trim();
     return s;
   };
   for (const e of events) {
@@ -82,29 +80,46 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
   // Adjacency inference: production on roll N of resource R implies the
   // player sits on an N/R tile; amount = max observed (1 settlement,
   // 2 city, multiples for several settlements). Duplicate N/R hexes are
-  // indistinguishable in the log — best-effort.
-  const adjacency = new Map<string, Map<string, number>>();
+  // indistinguishable in the log, BUT production of R on roll N while the
+  // robber sits on an N/R tile proves a second, unblocked N/R tile: the
+  // amount still received then is not missed. Effective missed per
+  // blocked roll = max(0, unblockedAmount - amountReceivedWhileBlocked).
+  // (Dec 21 false positive: Andrew's grain came from the center 9 while
+  // the robber blocked the west 9-grain; he was credited Blocked/Missed.)
+  const unblocked = new Map<string, Map<string, number>>();
+  const whileBlocked = new Map<string, Map<string, number>>();
+  let robberTile: string | null = null;
+  const bump = (map: Map<string, Map<string, number>>, player: string, tile: string, amount: number) => {
+    let tiles = map.get(player);
+    if (!tiles) { tiles = new Map(); map.set(player, tiles); }
+    tiles.set(tile, Math.max(tiles.get(tile) ?? 0, amount));
+  };
   for (const e of events) {
+    if (e.kind === "robberPlaced") robberTile = e.tile;
     if (e.kind !== "production") continue;
     get(e.player);
+    const key = canonicalPlayerKey(e.player);
     for (const [resource, count] of Object.entries(e.resources)) {
       const tile = `${e.rollSum} ${resource}`;
-      let tiles = adjacency.get(e.player.toLowerCase().replace(/^bot(?=[a-z])/, ""));
-      if (!tiles) { tiles = new Map(); adjacency.set(e.player.toLowerCase().replace(/^bot(?=[a-z])/, ""), tiles); }
-      tiles.set(tile, Math.max(tiles.get(tile) ?? 0, count));
+      bump(robberTile === tile ? whileBlocked : unblocked, key, tile, count);
     }
   }
+  const effectiveMissed = (playerKey: string, tile: string): number => {
+    const total = unblocked.get(playerKey)?.get(tile) ?? 0;
+    const stillGot = whileBlocked.get(playerKey)?.get(tile) ?? 0;
+    return Math.max(0, total - stillGot);
+  };
   // Retroactive: placements/blocked rolls apply to adjacency learned later.
   for (const e of events) {
     if (e.kind === "robberPlaced") {
-      for (const [player, tiles] of adjacency) {
-        if (tiles.has(e.tile)) get(player).blocks += 1;
+      for (const playerKey of unblocked.keys()) {
+        if (effectiveMissed(playerKey, e.tile) > 0) get(playerKey).blocks += 1;
       }
     } else if (e.kind === "tileBlocked") {
-      for (const [player, tiles] of adjacency) {
-        const amount = tiles.get(e.tile);
-        if (amount) {
-          const v = get(player);
+      for (const playerKey of unblocked.keys()) {
+        const amount = effectiveMissed(playerKey, e.tile);
+        if (amount > 0) {
+          const v = get(playerKey);
           v.resourcesMissed += amount;
           if (e.resource) v.missedByResource[e.resource] = (v.missedByResource[e.resource] ?? 0) + amount;
         }
@@ -114,6 +129,26 @@ export function calculateRobberStats(events: readonly RobberEvent[]): PlayerRobb
   return [...by.values()]
     .filter((p) => p.playerName !== "Robber (tile)")
     .sort((a, b) => a.playerName.localeCompare(b.playerName));
+}
+
+/** Human-readable adjacency inference, for [ROBBER] debug logs. */
+export function robberInferenceNotes(events: readonly RobberEvent[]): string[] {
+  const notes: string[] = [];
+  const seen = new Set<string>();
+  let robberTile: string | null = null;
+  for (const e of events) {
+    if (e.kind === "robberPlaced") robberTile = e.tile;
+    if (e.kind === "production") {
+      for (const [resource, count] of Object.entries(e.resources)) {
+        const tile = `${e.rollSum} ${resource}`;
+        const note = robberTile === tile
+          ? `${displayPlayerName(e.player)} still got ${count} ${resource} on ${e.rollSum} while robber on ${tile} -> has another ${tile} tile; that amount is NOT missed (duplicate-tile ambiguity resolved by production)`
+          : `${displayPlayerName(e.player)} inferred adjacent to ${tile} (got ${count} ${resource} on ${e.rollSum}); duplicate ${tile} hexes are indistinguishable in the log, so Blocked/Missed for this tile is best-effort`;
+        if (!seen.has(note)) { seen.add(note); notes.push(note); }
+      }
+    }
+  }
+  return notes;
 }
 
 /** Row string interleaving text nodes + img alts in DOM order.
@@ -197,7 +232,13 @@ export function robberEventKey(event: RobberEvent): string {
   // Production rollSum is context-dependent (virtualized window may lose
   // the roll row); exclude it so the same row keys identically across scans.
   if (event.kind === "production") {
-    return JSON.stringify({ kind: event.kind, player: event.player, resources: event.resources });
+    return JSON.stringify({ kind: event.kind, player: canonicalPlayerKey(event.player), resources: event.resources });
+  }
+  if (event.kind === "steal") {
+    return JSON.stringify({ ...event, thief: canonicalPlayerKey(event.thief), victim: canonicalPlayerKey(event.victim) });
+  }
+  if ("player" in event) {
+    return JSON.stringify({ ...event, player: canonicalPlayerKey(event.player) });
   }
   return JSON.stringify(event);
 }

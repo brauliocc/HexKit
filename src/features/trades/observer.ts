@@ -13,7 +13,9 @@ import {
   findAnswerTradeButtons,
   findDeclineButton,
   findTradeElements,
-  parseInventory,
+  findTradeActionControls,
+  describeElement,
+  parseInventoryWithSource,
   parseTradeDetail,
   parseTradeElement,
 } from "./parser";
@@ -134,7 +136,8 @@ export class TradeObserver {
         if (detail && decline) break;
         await sleep(400);
       }
-      const inventory = parseInventory(document);
+      const inventoryReading = parseInventoryWithSource(document);
+      const inventory = inventoryReading?.inventory ?? null;
       const acceptEl = findByTooltip(this.root, "Accept Trade") ?? findAcceptButton(this.root);
       const affordable = isAcceptAffordable(acceptEl);
       const fmt = (m: Record<string, number>) =>
@@ -144,6 +147,7 @@ export class TradeObserver {
         offered: detail?.offered ?? null,
         requested: detail?.requested ?? null,
         inventory,
+        inventorySource: inventoryReading?.source ?? null,
         acceptAffordable: affordable,
         declineFound: Boolean(decline),
       });
@@ -204,22 +208,47 @@ export class TradeObserver {
   }
 
   private async clickDeclineVerified(decline: HTMLElement): Promise<boolean> {
+    // Click the exact X control (center, full pointer sequence), then
+    // its largest child, then a similar-sized parent. Never climb into
+    // panel ancestors: the old climb clicked containers (and, when the
+    // panel finder matched a log row, log elements) and never closed.
+    const panel = findTradePanel(this.root);
+    if (panel) {
+      hexkitLog("TRADE", "panel action controls (left-to-right)", {
+        panel: describeElement(panel),
+        controls: findTradeActionControls(panel).map(describeElement),
+      });
+    }
     let current: HTMLElement | null = decline;
-    for (let depth = 0; depth < 4 && current; depth++) {
+    for (let depth = 0; depth < 3 && current; depth++) {
       if (!current.isConnected) {
         current = findByTooltip(this.root, "Reject Trade") ??
           findDeclineButton(this.root) ?? findDeclineByGeometry(this.root);
         if (!current) break;
       }
+      hexkitLog("TRADE", `decline click target depth ${depth}`, describeElement(current));
       dispatchClickSequence(current);
-      for (const child of Array.from(current.children)) {
-        if (child instanceof HTMLElement) dispatchClickSequence(child);
-      }
       await sleep(500);
       if (!findTradePanel(this.root) && !findPromptElement(this.root, "Answer Trade")) return true;
-      current = current.parentElement;
+      const rect = current.getBoundingClientRect();
+      const largestChild: HTMLElement | undefined = Array.from(current.children)
+        .filter((c): c is HTMLElement => c instanceof HTMLElement)
+        .sort((a, b) => {
+          const ra = a.getBoundingClientRect(); const rb = b.getBoundingClientRect();
+          return rb.width * rb.height - ra.width * ra.height;
+        })[0];
+      if (depth === 0 && largestChild && largestChild !== current) {
+        current = largestChild;
+        continue;
+      }
+      const parent: HTMLElement | null = current.parentElement;
+      if (!parent) break;
+      const pr = parent.getBoundingClientRect();
+      // Only climb to a wrapper of roughly the control's own size.
+      if (pr.width > rect.width * 1.6 + 8 || pr.height > rect.height * 1.6 + 8) break;
+      current = parent;
     }
-    return !findTradePanel(this.root);
+    return !findTradePanel(this.root) && !findPromptElement(this.root, "Answer Trade");
   }
 
   private closeDetail(): void {

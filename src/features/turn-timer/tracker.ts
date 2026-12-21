@@ -1,6 +1,8 @@
 import { findActivePlayer, isSetupPhaseText } from "./parser";
 import { findPromptElement } from "../../shared/prompt";
 import { findTradePanel } from "../trades/parser";
+import { canonicalPlayerKey, displayPlayerName } from "../../shared/player-name";
+import { hexkitLog } from "../../shared/debug";
 import { calculateTurnTimerStats } from "./statistics";
 import type { TurnTimerEvent, TurnTimerStats } from "./types";
 
@@ -25,8 +27,7 @@ export class TurnTimerTracker {
   private currentTurnStartTime: number | null = null;
   private readonly gameId: string;
   private scanInterval: number | null = null;
-  private tradeOpenSince: number | null = null;
-  private tradeWaitMs = 0;
+  private readonly tradeWait = new TradeWaitTracker();
 
   constructor(
     private readonly root: HTMLElement,
@@ -67,8 +68,7 @@ export class TurnTimerTracker {
     this.previousActivePlayer = null;
     this.currentTurnNumber = 0;
     this.currentTurnStartTime = null;
-    this.tradeOpenSince = null;
-    this.tradeWaitMs = 0;
+    this.tradeWait.reset();
     this.emit();
   }
 
@@ -92,7 +92,8 @@ export class TurnTimerTracker {
     if (isSetupPhaseText(this.root.textContent ?? "")) {
       // Setup placements are not turns: track who is placing for display,
       // but record no turn events until the first roll appears.
-      const placing = findActivePlayer(this.root);
+      const placingRaw = findActivePlayer(this.root);
+      const placing = placingRaw ? displayPlayerName(placingRaw) : null;
       if (placing && placing !== this.previousActivePlayer) {
         this.previousActivePlayer = placing;
         this.currentTurnStartTime = Date.now();
@@ -107,8 +108,13 @@ export class TurnTimerTracker {
       this.previousActivePlayer = null;
       this.currentTurnStartTime = null;
     }
-    this.updateTradeState();
-    const activePlayer = findActivePlayer(this.root);
+    const activeRaw = findActivePlayer(this.root);
+    const activePlayer = activeRaw ? displayPlayerName(activeRaw) : null;
+    if (activePlayer && this.previousActivePlayer &&
+        canonicalPlayerKey(activePlayer) === canonicalPlayerKey(this.previousActivePlayer)) {
+      // Same player, different surface form ("bot Capon" -> "Capon").
+      this.previousActivePlayer = activePlayer;
+    }
     if (activePlayer && activePlayer !== this.previousActivePlayer) {
       const now = Date.now();
       if (this.previousActivePlayer && this.currentTurnStartTime !== null) {
@@ -118,11 +124,15 @@ export class TurnTimerTracker {
           type: "end",
           timestamp: now,
           turnNumber: this.currentTurnNumber,
-          tradeWaitMs: this.currentTradeWaitMs(now),
+          tradeWaitMs: this.tradeWait.waitMs(now),
         });
       }
-      this.tradeWaitMs = 0;
-      this.tradeOpenSince = null;
+      // Trade wait belongs to the ending turn. A panel still visible
+      // into the next turn is a stale/unanswered offer: latch it off
+      // until it actually closes, so "(trade open)" cannot stick and
+      // freeze the next player's active time (Dec 21: 39s total, 0s
+      // active on Andrew's turns with no panel).
+      this.tradeWait.onTurnChange(now, this.isTradeOpen());
       this.currentTurnNumber += 1;
       this.previousActivePlayer = activePlayer;
       this.currentTurnStartTime = now;
@@ -138,26 +148,15 @@ export class TurnTimerTracker {
       return;
     }
 
+    this.tradeWait.update(this.isTradeOpen(), Date.now());
     // No turn change: only the 1s tick re-emits, to update elapsed time.
     if (tick && this.previousActivePlayer && this.currentTurnStartTime !== null) {
       this.emit();
     }
   }
 
-  /** Open trade = Answer Trade prompt or trade panel visible. While open
-   * during a player's turn, that waiting time is excluded from active. */
-  private updateTradeState(): void {
-    const open = Boolean(findPromptElement(this.root, "Answer Trade") || findTradePanel(this.root));
-    const now = Date.now();
-    if (open && this.tradeOpenSince === null) this.tradeOpenSince = now;
-    if (!open && this.tradeOpenSince !== null) {
-      this.tradeWaitMs += now - this.tradeOpenSince;
-      this.tradeOpenSince = null;
-    }
-  }
-
-  private currentTradeWaitMs(now: number): number {
-    return this.tradeWaitMs + (this.tradeOpenSince !== null ? now - this.tradeOpenSince : 0);
+  private isTradeOpen(): boolean {
+    return Boolean(findPromptElement(this.root, "Answer Trade") || findTradePanel(this.root));
   }
 
   private emit(event?: TurnTimerEvent): void {
@@ -166,10 +165,62 @@ export class TurnTimerTracker {
       this.currentTurnStartTime,
       this.previousActivePlayer,
       this.currentTurnNumber,
-      this.currentTradeWaitMs(Date.now()),
-      this.tradeOpenSince !== null,
+      this.tradeWait.waitMs(Date.now()),
+      this.tradeWait.isOpen,
     );
     this.listener(stats, event);
+  }
+}
+
+/**
+ * Open-trade wait accounting for one turn. Pure state machine, tested.
+ * - update(open): panel/prompt appeared or disappeared.
+ * - onTurnChange(stillOpen): wait is finalized for the ending turn; if
+ *   the offer is still visible it is stale for the next player and is
+ *   latched off until it closes and a genuinely new offer opens.
+ */
+export class TradeWaitTracker {
+  private openSince: number | null = null;
+  private accumulatedMs = 0;
+  private latchedStale = false;
+
+  get isOpen(): boolean { return this.openSince !== null; }
+
+  reset(): void {
+    this.openSince = null;
+    this.accumulatedMs = 0;
+    this.latchedStale = false;
+  }
+
+  update(open: boolean, now: number): void {
+    if (!open) {
+      if (this.openSince !== null) {
+        this.accumulatedMs += now - this.openSince;
+        this.openSince = null;
+        hexkitLog("TIMER", "trade closed; active time resumed", { tradeWaitMs: this.accumulatedMs });
+      }
+      this.latchedStale = false;
+      return;
+    }
+    if (this.latchedStale) return;
+    if (this.openSince === null) {
+      this.openSince = now;
+      hexkitLog("TIMER", "trade open; active time paused");
+    }
+  }
+
+  /** Returns wait ms for the ending turn, then resets for the next. */
+  onTurnChange(now: number, stillOpen: boolean): number {
+    const wait = this.waitMs(now);
+    this.accumulatedMs = 0;
+    this.openSince = null;
+    this.latchedStale = stillOpen;
+    if (stillOpen) hexkitLog("TIMER", "turn changed with trade still open; treating as stale for next player");
+    return wait;
+  }
+
+  waitMs(now: number): number {
+    return this.accumulatedMs + (this.openSince !== null ? now - this.openSince : 0);
   }
 }
 

@@ -3,6 +3,7 @@ import {
   isRobberCandidateRow,
   robberEventKey,
   robberEventsFromRowTexts,
+  robberInferenceNotes,
   rowTextWithAlts,
   type PlayerRobberStats,
   type RobberEvent,
@@ -124,6 +125,9 @@ export class RobberTracker {
 
   private emit(): void {
     const stats = calculateRobberStats(this.events);
+    for (const note of robberInferenceNotes(this.events)) {
+      hexkitLogThrottled("ROBBER", `inference: ${note}`, 60000);
+    }
     hexkitLog("ROBBER", `state: ${this.events.length} events`, stats);
     this.listener(stats);
   }

@@ -1,4 +1,5 @@
 import type { DiceStats, DiceStatus, PlayerLuck, RollEvent, SumStat } from "./types";
+import { canonicalPlayerKey, displayPlayerName } from "../../shared/player-name";
 
 export const DICE_SUMS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
 export const DICE_WAYS = [1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1] as const;
@@ -53,8 +54,8 @@ export function calculatePlayerLuck(events: readonly RollEvent[], minimumRolls =
       continue;
     }
 
-    const key = event.playerName.trim().toLocaleLowerCase();
-    const current = byPlayer.get(key) ?? { name: event.playerName.trim(), total: 0, rolls: 0 };
+    const key = canonicalPlayerKey(event.playerName);
+    const current = byPlayer.get(key) ?? { name: displayPlayerName(event.playerName), total: 0, rolls: 0 };
     current.total += event.total;
     current.rolls += 1;
     byPlayer.set(key, current);

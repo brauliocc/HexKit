@@ -35,6 +35,8 @@ export function mergeRollSequences(recorded: readonly string[], visible: readonl
   return [...recorded, ...visible];
 }
 
+import { canonicalPlayerKey } from "../../shared/player-name";
+
 export function rollKey(playerName: string | null, total: number, dice?: [number, number]): string {
-  return `${(playerName ?? "unknown").toLowerCase()}:${total}:${dice ? dice.join("+") : ""}`;
+  return `${playerName ? canonicalPlayerKey(playerName) : "unknown"}:${total}:${dice ? dice.join("+") : ""}`;
 }

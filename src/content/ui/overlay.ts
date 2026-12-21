@@ -5,6 +5,7 @@ import type { PlayerRobberStats } from "../../features/robber/parser";
 import type { TurnTimerStats, PlayerTurnStats } from "../../features/turn-timer/types";
 import { formatDuration, formatDurationPrecise } from "../../features/turn-timer/statistics";
 import type { Settings } from "../../shared/settings";
+import { canonicalPlayerKey, displayPlayerName } from "../../shared/player-name";
 
 export type SettingsPatchHandler = (patch: Partial<Settings>) => void | Promise<void>;
 export type OverlayActionHandler = () => void;
@@ -583,7 +584,22 @@ export class HexKitOverlay {
     if (!card || !body) return;
     card.hidden = !this.settings.robberTrackingEnabled || this.currentTab !== "robber";
     const tile = players.find((p) => p.playerName === "Robber (tile)");
-    const real = players.filter((p) => p.playerName !== "Robber (tile)");
+    // Defensive merge: canonical identity (bot Capon == Capon) even if a
+    // caller hands us pre-split rows.
+    const merged = new Map<string, PlayerRobberStats>();
+    for (const p of players) {
+      if (p.playerName === "Robber (tile)") continue;
+      const key = canonicalPlayerKey(p.playerName);
+      const existing = merged.get(key);
+      if (!existing) merged.set(key, { ...p, playerName: displayPlayerName(p.playerName) });
+      else {
+        existing.blocks += p.blocks;
+        existing.stolenCards += p.stolenCards;
+        existing.stolenFromTimes += p.stolenFromTimes;
+        existing.resourcesMissed += p.resourcesMissed;
+      }
+    }
+    const real = [...merged.values()].sort((a, b) => a.playerName.localeCompare(b.playerName));
     body.innerHTML = real.length === 0
       ? `<tr><td class="empty-cell" colspan="4">No robber events recorded yet.</td></tr>`
       : real.map((p) => `<tr><th scope="row">${escapeText(p.playerName)}</th><td>${p.blocks}</td><td>${p.stolenCards}</td><td>${p.resourcesMissed}</td></tr>`).join("");
@@ -748,7 +764,6 @@ export class HexKitOverlay {
                 <p class="eyebrow">SETTINGS</p>
                 <h2>HexKit controls</h2>
               </div>
-              <p class="build-stamp">HexKit build ${typeof __HEXKIT_BUILD__ !== "undefined" ? __HEXKIT_BUILD__ : "dev"}</p>
             </div>
             <label class="setting-row main-setting">
               <input type="checkbox" data-setting="panelEnabled" />
@@ -760,6 +775,7 @@ export class HexKitOverlay {
               <span><strong>Reset panel position</strong><small>Reset the panel to its default position (top-right).</small></span>
             </label>
             <p class="settings-note">Changes save automatically in this browser profile.</p>
+            <p class="build-stamp">HexKit build ${typeof __HEXKIT_BUILD__ !== "undefined" ? __HEXKIT_BUILD__ : "dev"}</p>
           </div>
         </section>
       </div>
