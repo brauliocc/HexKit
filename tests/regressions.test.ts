@@ -1008,3 +1008,59 @@ describe("Dec 21 plan3786: false auto-block of affordable offer", () => {
     }).action).toBe("click");
   });
 });
+
+describe("Dec 21 human game: stole Brick from you credited to Janeta", () => {
+  const seeds = ["Andrew231", "Janeta#3486", "Surajpatel22"];
+  it("lowercase 'you' victim resolves to Andrew231, not the 2nd player", () => {
+    setLocalPlayerName("Andrew231");
+    try {
+      // A later mis-scan must not flip the registration (player-card
+      // order rotates; first username match was Janeta#3486 live).
+      setLocalPlayerName("Janeta#3486");
+      expect(displayPlayerName("you")).toBe("Andrew231");
+      const { events } = robberEventsFromRowTexts([
+        "Player avatar Surajpatel22 rolled dice_3 dice_4",
+        "Player avatar Andrew231 discarded Wool Brick Brick Brick",
+        "Player avatar Surajpatel22 moved Robber robber to prob_11 brick tile",
+        "Player avatar Surajpatel22 stole Brick from you",
+      ]);
+      const stats = calculateRobberStats(events, seeds);
+      const andrew = stats.find((p) => p.playerName === "Andrew231")!;
+      const janeta = stats.find((p) => p.playerName === "Janeta#3486")!;
+      expect(andrew.blocks).toBe(1);
+      expect(andrew.stolenCards).toBe(1);
+      expect(janeta.blocks).toBe(0);
+      expect(janeta.stolenCards).toBe(0);
+      expect(janeta.resourcesMissed).toBe(0);
+    } finally {
+      setLocalPlayerName(null);
+    }
+  });
+  it("uppercase 'You' victim and Resource Card form also resolve to self", () => {
+    setLocalPlayerName("Andrew231");
+    try {
+      const { events } = robberEventsFromRowTexts([
+        "Surajpatel22 moved Robber robber to prob_11 brick tile",
+        "Surajpatel22 stole Resource Card from You",
+      ]);
+      const stats = calculateRobberStats(events, seeds);
+      expect(stats.find((p) => p.playerName === "Andrew231")!.stolenCards).toBe(1);
+      expect(stats.find((p) => p.playerName === "Janeta#3486")!.stolenCards).toBe(0);
+    } finally {
+      setLocalPlayerName(null);
+    }
+  });
+  it("unregistered 'you' credits nobody, never another real player", () => {
+    setLocalPlayerName(null);
+    const { events } = robberEventsFromRowTexts([
+      "Player avatar Surajpatel22 moved Robber robber to prob_11 brick tile",
+      "Player avatar Surajpatel22 stole Brick from you",
+    ]);
+    const stats = calculateRobberStats(events, seeds);
+    for (const p of stats) {
+      expect(p.stolenCards).toBe(0);
+      expect(p.blocks).toBe(0);
+    }
+    expect(stats.some((p) => /^you$/i.test(p.playerName))).toBe(false);
+  });
+});

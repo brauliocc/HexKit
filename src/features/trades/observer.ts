@@ -177,6 +177,7 @@ export class TradeObserver {
   private lastUnparsedNotice = 0;
   private statusFingerprint: string | null = null;
   private evaluatingNoticeShown = false;
+  private lastEvaluationLogKey: string | null = null;
 
   constructor(
     private readonly root: HTMLElement,
@@ -261,6 +262,7 @@ export class TradeObserver {
         hexkitLog("TRADE", "no open offer; clearing handled-offer state");
         this.lifecycle.reset();
         this.statusFingerprint = null;
+        this.lastEvaluationLogKey = null;
       }
       return;
     }
@@ -299,15 +301,24 @@ export class TradeObserver {
       const affordable = isAcceptAffordable(acceptEl);
       const fmt = (m: Record<string, number>) =>
         Object.entries(m).map(([r, q]) => `${q} ${r}`).join(", ") || "nothing";
-      hexkitLog("TRADE", "offer evaluation", {
-        offerer: detail?.offerer ?? null,
-        offered: detail?.offered ?? null,
-        requested: detail?.requested ?? null,
-        inventory,
-        inventorySource: inventoryReading?.source ?? null,
-        acceptAffordable: affordable,
-        declineFound: Boolean(decline),
-      });
+      // Log evaluation once per offer/decision change, not per scan —
+      // a handled offer left open re-evaluated dozens of times in
+      // Braulio's pasted debug log (Dec 21 human game).
+      const evaluationKey = detail
+        ? `${tradeOfferFingerprint(detail.offerer ?? null, detail.offered, detail.requested)}|${JSON.stringify(inventory)}|${affordable}`
+        : "unparsed";
+      if (evaluationKey !== this.lastEvaluationLogKey) {
+        this.lastEvaluationLogKey = evaluationKey;
+        hexkitLog("TRADE", "offer evaluation", {
+          offerer: detail?.offerer ?? null,
+          offered: detail?.offered ?? null,
+          requested: detail?.requested ?? null,
+          inventory,
+          inventorySource: inventoryReading?.source ?? null,
+          acceptAffordable: affordable,
+          declineFound: Boolean(decline),
+        });
+      }
       if (!detail) {
         this.noticeUnparsed("offer details");
         return;

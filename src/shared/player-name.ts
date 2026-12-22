@@ -26,7 +26,15 @@ export function setLocalPlayerName(name: string | null): void {
   }
   const cleaned = name.replace(/^player avatar\s*/i, "").replace(/\s+/g, " ").trim();
   if (!cleaned || /^you$/i.test(cleaned)) return;
-  localPlayerName = cleaned.replace(/^[Bb][Oo][Tt](?:[\s_-]+|(?=[A-Z]))/, "").trim() || cleaned;
+  const candidate = cleaned.replace(/^[Bb][Oo][Tt](?:[\s_-]+|(?=[A-Z]))/, "").trim() || cleaned;
+  // First registration wins for the page load. Live Dec 21 human game:
+  // refresh-on-discovery re-registered from a DOM scan whose first
+  // username match rotated with player-card order, so "you" flips
+  // between Andrew231 and Janeta#3486 and every steal from Andrew was
+  // credited to Janeta (Stolen=8). The local player does not change
+  // mid-page; a different later candidate is a mis-scan, never an update.
+  if (localPlayerName && candidate.toLocaleLowerCase() !== localPlayerName.toLocaleLowerCase()) return;
+  localPlayerName = candidate;
 }
 
 export function getLocalPlayerName(): string | null {

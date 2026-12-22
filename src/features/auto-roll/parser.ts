@@ -122,26 +122,49 @@ export function isCurrentUserTurn(root: HTMLElement, currentUserName: string): b
  * Tries multiple strategies to find the logged-in user's name
  */
 export function getCurrentUserName(root: HTMLElement): string | null {
-  // Try to find user name in various places
-  const userSelectors = [
-    '[class*="userName" i]',
-    '[class*="user-name" i]',
-    '[class*="username" i]',
-    '[data-testid*="user-name" i]',
-    '[data-testid*="username" i]',
-    '[class*="profile" i] [class*="name" i]',
-  ];
+  const plausible = (text: string | null | undefined): string | null => {
+    const cleaned = (text ?? "").replace(/\s+/g, " ").trim();
+    if (!cleaned || cleaned.length >= 30) return null;
+    if (/^\d+$/.test(cleaned) || /^(lumber|brick|wool|grain|ore|you)$/i.test(cleaned)) return null;
+    return cleaned;
+  };
+  const USERNAME_SELECTOR =
+    '[class*="userName" i], [class*="user-name" i], [class*="username" i], ' +
+    '[data-testid*="user-name" i], [data-testid*="username" i]';
 
-  for (const selector of userSelectors) {
-    const element = Array.from(root.querySelectorAll<HTMLElement>(selector))
-      .find((el) => !el.closest("#hexkit-overlay-host"));
-    if (element) {
-      const text = element.textContent?.trim();
-      if (text && text.length > 0 && text.length < 30) {
-        return text;
-      }
-    }
+  // 1. The local player's own card: #player-card-inventory is only ever
+  // rendered for the local hand. Walk up to the card container and take
+  // its username — unambiguous even though every player card carries a
+  // username element. (Live Dec 21 human game: a global first-match on
+  // [class*=username] returned whichever player card came first in DOM
+  // order as cards rotated, so "you" resolved to Janeta#3486 and steals
+  // from Andrew231 were credited to her.)
+  const inventory = root.querySelector<HTMLElement>("#player-card-inventory");
+  let card: HTMLElement | null = inventory;
+  for (let depth = 0; card && depth < 6; depth++, card = card.parentElement) {
+    const names = new Set(
+      Array.from(card.querySelectorAll<HTMLElement>(USERNAME_SELECTOR))
+        .map((el) => plausible(el.textContent))
+        .filter((n): n is string => n !== null),
+    );
+    if (names.size === 1) return [...names][0];
+    if (names.size > 1) break; // climbed past the card into all players
   }
+
+  // 2. Header/profile username, excluding anything inside a player card
+  // or the game feed. Only trust it when all matches agree on one name;
+  // several distinct usernames means player cards — guessing the first
+  // is exactly the bug above, so return null instead.
+  const headerNames = new Set(
+    Array.from(root.querySelectorAll<HTMLElement>(
+      `${USERNAME_SELECTOR}, [class*="profile" i] [class*="name" i]`,
+    ))
+      .filter((el) => !el.closest("#hexkit-overlay-host"))
+      .filter((el) => !el.closest('[class*="playerCard" i], [class*="player-card" i], [class*="virtualScroller" i]'))
+      .map((el) => plausible(el.textContent))
+      .filter((n): n is string => n !== null),
+  );
+  if (headerNames.size === 1) return [...headerNames][0];
 
   // Fallback: check localStorage or other storage for username
   try {

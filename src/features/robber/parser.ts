@@ -2,7 +2,7 @@
  * Robber tracking from the game log stream. Log phrasings verified live
  * Dec 18-21, 2026 (steal / moved Robber to prob_N tile / blocked rows).
  */
-import { canonicalPlayerKey, displayPlayerName, isPseudoPlayerName } from "../../shared/player-name";
+import { canonicalPlayerKey, displayPlayerName, getLocalPlayerName, isPseudoPlayerName } from "../../shared/player-name";
 export type RobberEvent =
   | { kind: "steal"; thief: string; victim: string; cards: number }
   | { kind: "robberMoved"; player: string }
@@ -116,10 +116,19 @@ export function calculateRobberStats(
     }
     return s;
   };
+  // "stole Brick from you" (lowercase, human games): victim is the local
+  // player. If the local name is not registered yet, credit nobody for
+  // now — stats recompute from the event stream on every scan, so the
+  // steal lands correctly once registration happens. Never guess another
+  // real player (Dec 21: steals from Andrew231 credited to Janeta#3486).
+  const victimResolvable = (victim: string): boolean =>
+    !/^you$/i.test(victim.trim()) || getLocalPlayerName() !== null;
   for (const name of seedPlayerNames) if (!isPseudoPlayerName(name)) get(name);
   events.forEach((e, eventIndex) => {
     if (e.kind === "steal") {
-      const v = get(e.victim); v.stolenFromTimes += 1; v.stolenCards += e.cards;
+      if (victimResolvable(e.victim)) {
+        const v = get(e.victim); v.stolenFromTimes += 1; v.stolenCards += e.cards;
+      }
       get(e.thief).stealsMade += 1;
     } else if (e.kind === "robberMoved" || e.kind === "robberPlaced") {
       if (!duplicatePlacements.has(eventIndex)) get(e.player).robberMoves += 1;
@@ -161,6 +170,7 @@ export function calculateRobberStats(
       // resource on that number in the observed log (Dec 21: Agnola on
       // 5-grain twice, Blocked/Missed stayed 0). Amount 1 (settlement)
       // unless production evidence shows a city (bump keeps the max).
+      if (!victimResolvable(e.victim)) continue;
       get(e.victim);
       bump(unblocked, canonicalPlayerKey(e.victim), robberTile, 1);
       continue;
