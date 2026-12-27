@@ -1,4 +1,3 @@
-import { findActivePlayer } from "../turn-timer/parser";
 import { findPromptElement } from "../../shared/prompt";
 import { canonicalPlayerKey } from "../../shared/player-name";
 
@@ -104,20 +103,6 @@ export function isRollButtonEnabled(button: HTMLElement): boolean {
 }
 
 /**
- * Checks if it's the current user's turn by looking for their name in the active player indicator
- * This is a conservative check - we only auto-roll if we're confident it's the user's turn
- */
-export function isCurrentUserTurn(root: HTMLElement, currentUserName: string): boolean {
-  const activePlayer = findActivePlayer(root);
-  if (!activePlayer) {
-    return false;
-  }
-  // Compare case-insensitively
-  return /^you$/i.test(activePlayer.trim()) ||
-    canonicalPlayerKey(activePlayer) === canonicalPlayerKey(currentUserName);
-}
-
-/**
  * Gets the current user's name from the page
  * Tries multiple strategies to find the logged-in user's name
  */
@@ -211,6 +196,7 @@ export function devCardEventsFromRowTexts(
     const m = text.match(/^(.+?)\s+(bought|used)\b\s*(.*)$/i);
     if (!m) continue;
     const who = m[1].trim();
+    if (who.includes(":") || who.length > 30) continue; // chat, not a log row
     const isSelf = /^you$/i.test(who) ||
       (selfName !== null && canonicalPlayerKey(who) === canonicalPlayerKey(selfName));
     if (!isSelf) continue;
@@ -229,4 +215,62 @@ export function devCardsInHand(events: ReadonlyArray<"bought" | "used">): number
   let count = 0;
   for (const e of events) count += e === "bought" ? 1 : -1;
   return Math.max(0, count);
+}
+
+/**
+ * Anchored dev-card identity for sequence merging.
+ *
+ * Bare "bought"/"used" tokens are ambiguous under virtualization:
+ * buy -> use -> buy, with the second buy visible in a window that no
+ * longer shows the use, merged as "already recorded" (the lone "bought"
+ * appears contiguously in history) and the hold never fired. Instead
+ * every visible log row gets a key — data-index/data-event-id when the
+ * row carries one, plus its normalized text — and the whole row
+ * sequence is merged (mergeRollSequences). A dev row is then anchored
+ * by its index and/or its surrounding rows: the second buy extends the
+ * recorded sequence instead of matching the first buy.
+ */
+export type DevCardRow = { text: string; index?: string | null };
+
+export function devCardRowKeys(
+  rows: readonly DevCardRow[],
+  selfName: string | null,
+): string[] {
+  const keys: string[] = [];
+  for (const row of rows) {
+    const text = row.text.replace(/\s+/g, " ").trim();
+    if (!text) continue;
+    const anchor = row.index ? `@${row.index}` : "";
+    const kind = devCardKindOfRow(text, selfName);
+    keys.push(kind
+      ? `dev:${kind}${anchor}:${text.slice(0, 160)}`
+      : `row${anchor}:${text.slice(0, 160)}`);
+  }
+  return keys;
+}
+
+function devCardKindOfRow(text: string, selfName: string | null): "bought" | "used" | null {
+  const clean = text.replace(/^Player avatar\s*/i, "");
+  const m = clean.match(/^(.+?)\s+(bought|used)\b\s*(.*)$/i);
+  if (!m) return null;
+  const who = m[1].trim();
+  // Chat guard: "Janeta: You bought Development Card" is chat.
+  if (who.includes(":") || who.length > 30) return null;
+  const isSelf = /^you$/i.test(who) ||
+    (selfName !== null && canonicalPlayerKey(who) === canonicalPlayerKey(selfName));
+  if (!isSelf) return null;
+  if (m[2].toLowerCase() === "bought" && /\bdevelopment card\b/i.test(m[3])) return "bought";
+  if (m[2].toLowerCase() === "used" &&
+    /\b(knight|monopoly|year of plenty|road building)\b/i.test(m[3])) return "used";
+  return null;
+}
+
+export function devCardCountsFromKeys(keys: readonly string[]): { bought: number; used: number; inHand: number } {
+  let bought = 0;
+  let used = 0;
+  for (const key of keys) {
+    if (key.startsWith("dev:bought")) bought++;
+    else if (key.startsWith("dev:used")) used++;
+  }
+  return { bought, used, inHand: Math.max(0, bought - used) };
 }

@@ -16,26 +16,41 @@ export type RobberEvent =
 
 const RESOURCES = ["lumber", "brick", "wool", "grain", "ore"];
 
+/**
+ * Feed entries name the player directly ("Alice stole ..."). Chat in the
+ * same feed looks like "Janeta: Suraj stole Brick from you" — a colon or
+ * a long multi-word "name" means chat, not a log event. Mirrors the dice
+ * parser's isPlausiblePlayerName (dice/parser.ts).
+ */
+export function isPlausibleRobberName(name: string): boolean {
+  const trimmed = name.trim();
+  return trimmed.length > 0 && trimmed.length <= 30 && !trimmed.includes(":");
+}
+
 export function parseRobberLogText(text: string): RobberEvent | null {
   const t = text.replace(/\s+/g, " ").trim();
   let m = t.match(/^(.+?)\s+stole\s+(?:(\d+)\s+cards?\s+|a card\s+|Resource Card\s+|lumber\s+|brick\s+|wool\s+|grain\s+|ore\s+)?from\s+(.+?)\.?$/i);
-  if (m) return { kind: "steal", thief: m[1].trim(), victim: m[3].trim(), cards: m[2] ? Number(m[2]) : 1 };
+  if (m && isPlausibleRobberName(m[1]) && isPlausibleRobberName(m[3])) {
+    return { kind: "steal", thief: m[1].trim(), victim: m[3].trim(), cards: m[2] ? Number(m[2]) : 1 };
+  }
   m = t.match(/^(.+?)\s+moved Robber\b.*?to\s+(?:prob_)?(\d+)?\s*(lumber|brick|wool|grain|ore)?/i);
-  if (m) return { kind: "robberPlaced", player: m[1].trim(), tile: `${m[2] ?? "?"} ${m[3]?.toLowerCase() ?? ""}`.trim() };
+  if (m && isPlausibleRobberName(m[1])) return { kind: "robberPlaced", player: m[1].trim(), tile: `${m[2] ?? "?"} ${m[3]?.toLowerCase() ?? ""}`.trim() };
   m = t.match(/^(?:prob_)?(\d+)?\s*(lumber|brick|wool|grain|ore)?\s*(?:tile\s+)?is blocked by the Robber/i);
   if (m) return { kind: "tileBlocked", tile: `${m[1] ?? "?"} ${m[2]?.toLowerCase() ?? ""}`.trim(), resource: m[2]?.toLowerCase() ?? null };
   if (/^no player to steal from/i.test(t)) return { kind: "noSteal" };
   m = t.match(/^(.+?)\s+used Knight/i);
-  if (m) return { kind: "knight", player: m[1].trim() };
+  if (m && isPlausibleRobberName(m[1])) return { kind: "knight", player: m[1].trim() };
   // "botAsare built a City city (+1 VP)" — city evidence for Missed amount.
   m = t.match(/^(.+?)\s+built a City\b/i);
-  if (m) return { kind: "builtCity", player: m[1].trim() };
+  if (m && isPlausibleRobberName(m[1])) return { kind: "builtCity", player: m[1].trim() };
   m = t.match(/^(.+?)\s+(?:moved|placed)\s+the robber/i);
-  if (m) return { kind: "robberMoved", player: m[1].trim() };
-  m = t.match(/robber blocked\s+(.+?)(?:'s)?\s+(lumber|brick|wool|grain|ore)?/i);
-  if (m) return { kind: "blocked", victim: m[1].trim(), resource: m[2]?.toLowerCase() ?? null, count: 1 };
+  if (m && isPlausibleRobberName(m[1])) return { kind: "robberMoved", player: m[1].trim() };
+  // Anchored: unanchored, chat like "Janeta: the robber blocked Bob"
+  // would parse as a blocked event.
+  m = t.match(/^(?:the\s+)?robber blocked\s+(.+?)(?:'s)?\s+(lumber|brick|wool|grain|ore)?/i);
+  if (m && isPlausibleRobberName(m[1])) return { kind: "blocked", victim: m[1].trim(), resource: m[2]?.toLowerCase() ?? null, count: 1 };
   m = t.match(/^(.+?)\s+was blocked/i);
-  if (m) return { kind: "blocked", victim: m[1].trim(), resource: null, count: 1 };
+  if (m && isPlausibleRobberName(m[1])) return { kind: "blocked", victim: m[1].trim(), resource: null, count: 1 };
   void RESOURCES;
   return null;
 }
@@ -44,9 +59,6 @@ export type PlayerRobberStats = {
   playerName: string;
   stolenFromTimes: number;
   stolenCards: number;
-  stealsMade: number;
-  robberMoves: number;
-  knightsUsed: number;
   blocks: number;
   resourcesMissed: number;
   missedByResource: Record<string, number>;
@@ -69,6 +81,14 @@ export function duplicatePlacementIndices(events: readonly RobberEvent[]): Set<n
   let currentTile: string | null = null;
   events.forEach((e, i) => {
     if (e.kind !== "robberPlaced") return;
+    // Unknown tile ("?" — tile alts missing from the row): two unknown
+    // placements cannot be shown to be the same tile, so never dedupe
+    // them; and the robber did move, so a later known placement is new
+    // even if it matches the tile before the unknown move.
+    if (e.tile.startsWith("?")) {
+      currentTile = null;
+      return;
+    }
     if (e.tile === currentTile) dup.add(i);
     else currentTile = e.tile;
   });
@@ -111,7 +131,7 @@ export function calculateRobberStats(
     const key = canonicalPlayerKey(name);
     let s = by.get(key);
     if (!s) {
-      s = { playerName: displayPlayerName(name), stolenFromTimes: 0, stolenCards: 0, stealsMade: 0, robberMoves: 0, knightsUsed: 0, blocks: 0, resourcesMissed: 0, missedByResource: {} };
+      s = { playerName: displayPlayerName(name), stolenFromTimes: 0, stolenCards: 0, blocks: 0, resourcesMissed: 0, missedByResource: {} };
       by.set(key, s);
     }
     return s;
@@ -124,16 +144,14 @@ export function calculateRobberStats(
   const victimResolvable = (victim: string): boolean =>
     !/^you$/i.test(victim.trim()) || getLocalPlayerName() !== null;
   for (const name of seedPlayerNames) if (!isPseudoPlayerName(name)) get(name);
-  events.forEach((e, eventIndex) => {
+  events.forEach((e) => {
     if (e.kind === "steal") {
       if (victimResolvable(e.victim)) {
         const v = get(e.victim); v.stolenFromTimes += 1; v.stolenCards += e.cards;
       }
-      get(e.thief).stealsMade += 1;
-    } else if (e.kind === "robberMoved" || e.kind === "robberPlaced") {
-      if (!duplicatePlacements.has(eventIndex)) get(e.player).robberMoves += 1;
-    } else if (e.kind === "knight") {
-      get(e.player).knightsUsed += 1;
+      get(e.thief); // seed the thief's row even with no other involvement
+    } else if (e.kind === "robberMoved" || e.kind === "robberPlaced" || e.kind === "knight") {
+      get(e.player); // seed the actor's row; Blocked/Missed come from inference below
     } else if (e.kind === "builtCity") {
       get(e.player);
     } else if (e.kind === "tileBlocked" || e.kind === "production" || e.kind === "noSteal") {
@@ -339,7 +357,8 @@ export function robberEventsFromRowTexts(
       continue;
     }
     const got = text.match(/^(.+?)\s+got\s+(.+)$/i);
-    if (got && !/got .+ from /i.test(text)) {
+    // Chat guard: "Janeta: Andrew231 got Grain" is chat, not production.
+    if (got && isPlausibleRobberName(cleanLogName(got[1])) && !/got .+ from /i.test(text)) {
       const resources: Record<string, number> = {};
       for (const word of got[2].toLowerCase().split(/[^a-z]+/)) {
         if (RESOURCES.includes(word)) resources[word] = (resources[word] ?? 0) + 1;

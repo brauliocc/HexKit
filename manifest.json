@@ -4,10 +4,6 @@
   "version": "0.3.0",
   "description": "Theme-matching quality-of-life tools for Colonist.io.",
   "permissions": ["storage"],
-  "host_permissions": [
-    "https://colonist.io/*",
-    "https://www.colonist.io/*"
-  ],
   "action": {
     "default_title": "HexKit for Colonist",
     "default_icon": {
@@ -33,7 +29,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["icons/*"],
+      "resources": ["icons/icon-32.png"],
       "matches": ["https://colonist.io/*", "https://www.colonist.io/*"]
     }
   ],

@@ -1,6 +1,9 @@
 import { evaluateTrade } from "./policy";
-import { findPromptElement, clickPromptWithAncestors } from "../../shared/prompt";
+import { findPromptElement, clickPromptRevalidated } from "../../shared/prompt";
+import { GenerationToken } from "../../shared/generation";
+import { canonicalPlayerKey, getLocalPlayerName } from "../../shared/player-name";
 import { hexkitLog, hexkitLogThrottled } from "../../shared/debug";
+import { ScanCoalescer, hasExternalMutation } from "../../shared/coalesce";
 import type { ResourceMap } from "./types";
 import {
   findAcceptButton,
@@ -12,19 +15,25 @@ import {
   parseWantsToGiveRow,
   findAnswerTradeButtons,
   findDeclineButton,
-  findTradeElements,
   findTradeActionControls,
   describeElement,
   parseInventoryWithSource,
   parseTradeDetail,
-  parseTradeElement,
   blockedTradingState,
   type BlockedTradingState,
 } from "./parser";
 
 export type TradeObserverListener = (message: string, rejected: boolean) => void;
 
-/** Stable identity of one offer: who + what. Pure, unit-tested. */
+/**
+ * Stable identity of one offer: who + what. Pure, unit-tested.
+ * The offerer is canonicalized so log-name / bot-prefix / avatar
+ * variants of the same player ("botAsare" / "bot Asare" / "Asare")
+ * share one fingerprint — a raw-string flip would clear handled state
+ * and reset the declineClicked toggle guard, allowing a re-click that
+ * un-blocks. Unknown offerer (unparseable log row / panel-only parse)
+ * fingerprints as "offer:?:…".
+ */
 export function tradeOfferFingerprint(
   offerer: string | null,
   offered: ResourceMap,
@@ -32,7 +41,18 @@ export function tradeOfferFingerprint(
 ): string {
   const fmt = (m: ResourceMap) =>
     Object.entries(m).sort(([a], [b]) => a.localeCompare(b)).map(([r, q]) => `${q}${r}`).join(",");
-  return `offer:${(offerer ?? "?").toLowerCase()}:${fmt(offered)}>${fmt(requested)}`;
+  const who = isKnownOfferer(offerer) ? canonicalPlayerKey(offerer) : "?";
+  return `offer:${who}:${fmt(offered)}>${fmt(requested)}`;
+}
+
+/** An offerer we can attribute the decline toggle to. */
+export function isKnownOfferer(offerer: string | null | undefined): offerer is string {
+  return typeof offerer === "string" && offerer.trim() !== "" && offerer.trim() !== "?";
+}
+
+/** Fingerprint of an offer whose offerer could not be parsed. */
+export function isUnknownOffererFingerprint(fingerprint: string): boolean {
+  return fingerprint.startsWith("offer:?:");
 }
 
 /**
@@ -66,8 +86,15 @@ export class OfferLifecycleTracker {
     this.handled.add(fingerprint);
   }
 
-  /** True exactly once per fingerprint (the initial click); records it. */
+  /**
+   * True exactly once per fingerprint (the initial click); records it.
+   * Unknown-offerer offers are NEVER declined (fail closed): without an
+   * offerer we cannot check the already-blocked log state, so a click
+   * could toggle an existing block OFF, and a retry would do the same.
+   * Leaving the offer open for the player is the safe failure.
+   */
   shouldClickDecline(fingerprint: string): boolean {
+    if (isUnknownOffererFingerprint(fingerprint)) return false;
     if (this.declineClicked.has(fingerprint)) return false;
     this.declineClicked.set(fingerprint, 1);
     return true;
@@ -81,6 +108,7 @@ export class OfferLifecycleTracker {
    * Caps total clicks per offer at 2.
    */
   shouldRetryDecline(fingerprint: string, signal: DeclineVerification): boolean {
+    if (isUnknownOffererFingerprint(fingerprint)) return false;
     if (signal !== null) return false;
     if (this.declineClicked.get(fingerprint) !== 1) return false;
     this.declineClicked.set(fingerprint, 2);
@@ -169,11 +197,16 @@ export function declineVerificationSignal(
 
 export class TradeObserver {
   private readonly lifecycle = new OfferLifecycleTracker();
-  private readonly processedLegacy = new Set<string>();
+  private readonly generation = new GenerationToken();
+  private running = false;
   private observer: MutationObserver | null = null;
   private pollTimer: number | null = null;
   private readonly pollInterval = 500;
   private busy = false;
+  // Mutation scans coalesce at 150ms with a 250ms max-wait cap, so trade
+  // prompt detection latency stays <=250ms even under DOM churn. The 500ms
+  // poll remains as the full-sweep backstop.
+  private readonly scanCoalescer = new ScanCoalescer(() => this.scan(), 150, 250);
   private lastUnparsedNotice = 0;
   private statusFingerprint: string | null = null;
   private evaluatingNoticeShown = false;
@@ -185,14 +218,25 @@ export class TradeObserver {
   ) {}
 
   start(): void {
+    if (this.running) return; // idempotent: no duplicate observer/polling
+    this.generation.invalidate(); // attempts from a previous run are stale
+    this.running = true;
     hexkitLog("TRADE", "auto-reject observer started");
-    this.scan();
-    this.observer = new MutationObserver(() => this.scan());
+    this.scan(true);
+    this.observer = new MutationObserver((mutations) => {
+      if (hasExternalMutation(mutations)) this.scanCoalescer.schedule();
+    });
     this.observer.observe(this.root, { childList: true, subtree: true, characterData: true });
-    this.pollTimer = window.setInterval(() => this.scan(), this.pollInterval);
+    this.pollTimer = window.setInterval(() => this.scan(true), this.pollInterval);
   }
 
   stop(): void {
+    // Cancel any in-flight handleAnswerTrade/clickDecline (parse sleeps,
+    // revalidation sleeps, confirmation poll): pending decline clicks
+    // must not fire after auto-reject is disabled.
+    this.generation.invalidate();
+    this.running = false;
+    this.scanCoalescer.cancel();
     this.observer?.disconnect();
     this.observer = null;
     if (this.pollTimer !== null) {
@@ -202,14 +246,21 @@ export class TradeObserver {
     this.lifecycle.reset();
     this.statusFingerprint = null;
     this.evaluatingNoticeShown = false;
-    this.processedLegacy.clear();
   }
 
-  private scan(): void {
+  private scan(fullSweep = false): void {
+    if (!this.running) return;
+    const generation = this.generation.capture();
     // Clear stale status synchronously: a new offer's panel must never sit
     // under the previous offer's "Trade parsed…" line while async parsing
     // sleeps (Dec 21 live). Cheap fingerprint from latest log row.
-    const offerPresent = Boolean(findPromptElement(this.root, "Answer Trade")) || Boolean(findTradePanel(this.root));
+    // Cheap gate: findTradePanel sweeps every div/section with geometry
+    // reads, so mutation scans only pay for it when a prompt is present or
+    // an offer is already known open; the poll does the full sweep.
+    const prompt = findPromptElement(this.root, "Answer Trade");
+    const offerKnown = this.lifecycle.hasState || this.statusFingerprint !== null || this.evaluatingNoticeShown;
+    const panel = (fullSweep || prompt || offerKnown) ? findTradePanel(this.root) : null;
+    const offerPresent = Boolean(prompt) || Boolean(panel);
     const latestRow = offerPresent ? findLatestTradeLogRow(this.root) : null;
     const latestDetail = latestRow ? parseWantsToGiveRow(latestRow) : null;
     if (latestDetail) {
@@ -234,26 +285,11 @@ export class TradeObserver {
       this.listener("Tracking dice rolls in this game.", false);
     }
     if (this.busy) return;
-    // Legacy inline trade elements (speculative structure, kept for safety).
-    for (const element of findTradeElements(this.root)) {
-      const offer = parseTradeElement(element);
-      if (!offer || this.processedLegacy.has(offer.id)) continue;
-      const decision = evaluateTrade(offer);
-      if (!decision.shouldReject) continue;
-      const rejectButton = offer.rejectButton;
-      if (!rejectButton || !rejectButton.isConnected) continue;
-      this.processedLegacy.add(offer.id);
-      rejectButton.click();
-      hexkitLog("TRADE", "legacy element auto-rejected", { id: offer.id, reason: decision.reason });
-      this.listener(decision.reason, true);
-      return;
-    }
 
     // Real Colonist flow: "Answer Trade" prompt-bar control; trade panel
     // auto-opens top-center with unnamed X/check icon controls.
-    const prompt = findPromptElement(this.root, "Answer Trade");
-    const answerButtons = prompt ? [prompt] : findAnswerTradeButtons(this.root);
-    if (answerButtons.length === 0 && !findTradePanel(this.root)) {
+    const answerButtons = prompt ? [prompt] : (fullSweep || panel) ? findAnswerTradeButtons(this.root) : [];
+    if (answerButtons.length === 0 && !panel) {
       // Offer lifecycle ended (answered/expired/withdrawn). Clear handled
       // state so an identical later offer is handled again — previously a
       // fingerprint stayed processed forever and repeat offers were
@@ -267,21 +303,25 @@ export class TradeObserver {
       return;
     }
     for (const button of answerButtons) {
-      void this.handleAnswerTrade(button);
+      void this.handleAnswerTrade(button, generation);
       return;
     }
     // Panel open but prompt gone (already clicked): still handle it.
-    void this.handleAnswerTrade(null);
+    void this.handleAnswerTrade(null, generation);
   }
 
-  private async handleAnswerTrade(button: HTMLElement | null): Promise<void> {
+  private async handleAnswerTrade(button: HTMLElement | null, generation: number): Promise<void> {
+    const isCurrent = () => this.running && this.generation.isCurrent(generation);
     this.busy = true;
     try {
+      if (!isCurrent()) return;
       // Panel may already be open; only click Answer Trade if no panel yet.
       if (!findTradePanel(this.root) && button) {
         hexkitLog("TRADE", "Answer Trade prompt seen; opening panel");
-        await clickPromptWithAncestors(this.root, "Answer Trade", button);
+        await clickPromptRevalidated(this.root, "Answer Trade", { shouldContinue: isCurrent });
+        if (!isCurrent()) return;
         await sleep(700);
+        if (!isCurrent()) return;
       }
       // Panel/log row can lag the prompt: retry parsing briefly instead of
       // giving up (or reading the previous offer's stale log row).
@@ -294,7 +334,9 @@ export class TradeObserver {
           findDeclineButton(this.root) ?? findDeclineByGeometry(this.root);
         if (detail && decline) break;
         await sleep(400);
+        if (!isCurrent()) return;
       }
+      if (!isCurrent()) return;
       const inventoryReading = parseInventoryWithSource(document);
       const inventory = inventoryReading?.inventory ?? null;
       const acceptEl = findByTooltip(this.root, "Accept Trade") ?? findAcceptButton(this.root);
@@ -348,9 +390,25 @@ export class TradeObserver {
       hexkitLog("TRADE", `decision: ${shouldReject ? "REJECT" : "leave open"}`, { fingerprint, reason });
 
       if (!shouldReject) {
-        // Affordable: leave the offer open for the player.
+        // Affordable: leave the offer (and panel) open for the player.
+        // No close click: the old unscoped close/back/cancel search
+        // could click an unrelated dialog's control.
         this.lifecycle.markHandled(fingerprint);
-        this.closeDetail();
+        return;
+      }
+      if (!isKnownOfferer(detail.offerer)) {
+        // Unknown offerer: never decline (fail closed). Without an
+        // offerer we cannot check already-blocked state, so the X click
+        // could toggle an existing block OFF — and a retry likewise.
+        // Marking this "?" fingerprint handled is safe: once the log
+        // row parses with a name, the fingerprint changes, handled
+        // state resets, and the offer is evaluated again.
+        hexkitLog("TRADE", "unknown offerer; leaving offer open, not auto-declining", { fingerprint });
+        this.lifecycle.markHandled(fingerprint);
+        this.listener(
+          `Trade parsed: gives ${fmt(detail.offered)} for ${fmt(detail.requested)}; you have ${have}. Left open — couldn't identify the offerer, so HexKit won't auto-decline.`,
+          false,
+        );
         return;
       }
       if (!decline) {
@@ -366,7 +424,10 @@ export class TradeObserver {
         fingerprint, inventory, acceptAffordable: affordable, requested: detail.requested,
       });
       for (let read = 1; read <= 2; read++) {
-        if (read === 2) await sleep(400);
+        if (read === 2) {
+          await sleep(400);
+          if (!isCurrent()) return;
+        }
         const rowNow = findLatestTradeLogRow(this.root);
         const latestNow = rowNow ? parseWantsToGiveRow(rowNow) : null;
         const invNow = parseInventoryWithSource(document);
@@ -398,8 +459,9 @@ export class TradeObserver {
           return;
         }
       }
-      const offerer = detail.offerer ?? null;
-      const before = blockedTradingState(this.root, offerer);
+      if (!isCurrent()) return;
+      const offerer = detail.offerer;
+      const before = blockedTradingState(this.root, offerer, getLocalPlayerName());
       if (before.lastBlocked === true) {
         // Already blocked (earlier decline/manual): clicking the X now
         // would UN-block. That is already a decline — do not click.
@@ -421,7 +483,10 @@ export class TradeObserver {
       // and clicking a detached node silently does nothing.
       const freshDecline = findByTooltip(this.root, "Reject Trade") ??
         findDeclineButton(this.root) ?? findDeclineByGeometry(this.root) ?? decline;
-      const { signal, clicks } = await this.clickDecline(freshDecline, offerer, before, fingerprint, detail);
+      if (!isCurrent()) return;
+      const { signal, clicks } = await this.clickDecline(
+        freshDecline, offerer, before, fingerprint, detail, generation);
+      if (!isCurrent()) return;
       this.lifecycle.markHandled(fingerprint);
       hexkitLog("TRADE", `decline clicks ${clicks}, verification: ${signal ?? "none"}`, { fingerprint, offerer });
       if (signal === "blocked-trading-log" || signal === "dom-blocked-state") {
@@ -455,11 +520,20 @@ export class TradeObserver {
    */
   private async clickDecline(
     decline: HTMLElement,
-    offerer: string | null,
+    offerer: string,
     before: BlockedTradingState,
     fingerprint: string,
     detail: { offered: ResourceMap; requested: ResourceMap },
+    generation: number,
   ): Promise<{ signal: DeclineVerification; clicks: number }> {
+    const isCurrent = () => this.running && this.generation.isCurrent(generation);
+    // Defense in depth: unknown offerer never declines, even if a
+    // future caller bypasses the handleAnswerTrade gate.
+    if (!isKnownOfferer(offerer) || isUnknownOffererFingerprint(fingerprint)) {
+      hexkitLog("TRADE", "unknown offerer; decline click refused", { fingerprint });
+      return { signal: null, clicks: 0 };
+    }
+    if (!isCurrent()) return { signal: null, clicks: 0 };
     const panel = findTradePanel(this.root);
     if (panel) {
       hexkitLog("TRADE", "panel action controls (left-to-right)", {
@@ -479,9 +553,12 @@ export class TradeObserver {
       offerer, clickCount: 1, method: "pointer-sequence",
       target: describeElement(target), rect: rectOf(target), blockedStateBefore: before,
     });
+    if (!isCurrent()) return { signal: null, clicks: 0 };
     dispatchClickSequence(target);
-    let signal = await this.pollDeclineConfirmation(offerer, before, pressedBefore);
+    let signal = await this.pollDeclineConfirmation(offerer, before, pressedBefore, generation);
     if (signal) return { signal, clicks: 1 };
+    // Disabled during confirmation poll: no retry click.
+    if (!isCurrent()) return { signal: null, clicks: 1 };
 
     // No confirmation after extended poll: first click did not register.
     // Abort retry if the offer changed underneath us or panel is gone
@@ -506,6 +583,7 @@ export class TradeObserver {
       fingerprint, inventory: invRetry?.inventory ?? null, acceptAffordable: acceptRetry,
     });
     if (retryCheck.action === "abort") return { signal: null, clicks: 1 };
+    if (!isCurrent()) return { signal: null, clicks: 1 };
     if (!this.lifecycle.shouldRetryDecline(fingerprint, signal)) {
       hexkitLog("TRADE", "decline retry not permitted (cap/signal); stopping", { offerer });
       return { signal: null, clicks: this.lifecycle.declineClickCount(fingerprint) };
@@ -521,13 +599,14 @@ export class TradeObserver {
     hexkitLog("TRADE", "decline click attempt 2 (retry, plain click at center)", {
       offerer, clickCount: 2, method: "plain-click-center-element",
       target: describeElement(retryTarget), rect: rectOf(retryTarget),
-      blockedStateBefore: blockedTradingState(this.root, offerer),
+      blockedStateBefore: blockedTradingState(this.root, offerer, getLocalPlayerName()),
     });
+    if (!isCurrent()) return { signal: null, clicks: 1 };
     retryTarget.click();
-    signal = await this.pollDeclineConfirmation(offerer, before, pressedBefore);
+    signal = await this.pollDeclineConfirmation(offerer, before, pressedBefore, generation);
     if (!signal) {
       hexkitLog("TRADE", "decline not verified after retry; no further clicks (cap 2)", {
-        offerer, blockedStateAfter: blockedTradingState(this.root, offerer),
+        offerer, blockedStateAfter: blockedTradingState(this.root, offerer, getLocalPlayerName()),
       });
     }
     return { signal, clicks: 2 };
@@ -537,13 +616,15 @@ export class TradeObserver {
    * state (aria-pressed flipping true on the decline control), or
    * panel/prompt disappearance. */
   private async pollDeclineConfirmation(
-    offerer: string | null,
+    offerer: string,
     before: BlockedTradingState,
     pressedBefore: string | null,
+    generation: number,
   ): Promise<DeclineVerification> {
     for (let i = 0; i < 8; i++) {
       await sleep(400);
-      const after = blockedTradingState(this.root, offerer);
+      if (!this.running || !this.generation.isCurrent(generation)) return null;
+      const after = blockedTradingState(this.root, offerer, getLocalPlayerName());
       const signal = declineVerificationSignal(
         before,
         after,
@@ -565,14 +646,6 @@ export class TradeObserver {
       }
     }
     return null;
-  }
-
-  private closeDetail(): void {
-    const close = Array.from(this.root.querySelectorAll<HTMLElement>('button, [role="button"]'))
-      .filter((el) => !el.closest("#hexkit-overlay-host"))
-      .find((el) => /^(close|back|cancel)$/i.test((el.textContent ?? "").trim()) ||
-        /close/i.test(el.getAttribute("aria-label") ?? ""));
-    close?.click();
   }
 
   private noticeUnparsed(stage = "offer"): void {

@@ -23,18 +23,60 @@ export function findPromptElement(root: ParentNode, label: string): HTMLElement 
   return candidates[0] ?? null;
 }
 
-/** Click element, then ancestors, until the prompt disappears (or give up). */
-export async function clickPromptWithAncestors(
+/**
+ * Ancestor of a prompt element that is still solely that prompt: its
+ * text/title must still match the label (plus optional timer), so a
+ * wrapper that also contains other controls (End Turn, trade buttons…)
+ * is never clicked. Exported for tests.
+ */
+export function promptAncestorTarget(
+  element: HTMLElement,
+  label: string,
+  depth: number,
+): HTMLElement | null {
+  let current: HTMLElement | null = element;
+  for (let i = 0; i < depth && current; i++) current = current.parentElement;
+  if (!current) return null;
+  if (depth === 0) return current;
+  if (current.tagName === "BODY" || current.tagName === "HTML") return null;
+  if (!matchesPrompt(current.textContent ?? "", current.getAttribute("title"), label)) return null;
+  return current;
+}
+
+/**
+ * Click a prompt control, re-finding and revalidating it immediately
+ * before every click. Returns true when the prompt is gone.
+ *
+ * Click safety: the element captured at decision time can be stale by
+ * click time (prompt flipped to End Turn / Place Settlement, panel
+ * re-rendered, offer changed). The old helper clicked that captured
+ * node and then climbed up to 5 ancestors blindly — an ancestor click
+ * can land on whatever control replaced the prompt. Now: re-find the
+ * prompt by label before each click and abort (no click) if it is gone
+ * or no longer matches; climb at most 2 ancestors, and only wrappers
+ * that are still solely this prompt (see promptAncestorTarget). Click
+ * events bubble, so the element itself normally reaches the handler;
+ * ancestors are only a fallback for target-checking handlers.
+ * `shouldContinue` (generation token) cancels pending clicks when the
+ * owning feature is disabled mid-flight.
+ */
+export async function clickPromptRevalidated(
   root: ParentNode,
   label: string,
-  element: HTMLElement,
+  options: { shouldContinue?: () => boolean } = {},
 ): Promise<boolean> {
-  let current: HTMLElement | null = element;
-  for (let depth = 0; depth < 5 && current; depth++) {
-    current.click();
+  const cancelled = () => options.shouldContinue !== undefined && !options.shouldContinue();
+  for (let depth = 0; depth <= 2; depth++) {
+    if (cancelled()) return false;
+    const fresh = findPromptElement(root, label);
+    if (!fresh) return true; // prompt gone/changed: never click stale node
+    if (fresh.isConnected === false) return false;
+    const target = promptAncestorTarget(fresh, label, depth);
+    if (!target) return false; // no safe ancestor left; prompt still up
+    target.click();
     await new Promise((resolve) => window.setTimeout(resolve, 350));
+    if (cancelled()) return false;
     if (!findPromptElement(root, label)) return true;
-    current = current.parentElement;
   }
   return !findPromptElement(root, label);
 }

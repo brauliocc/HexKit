@@ -44,11 +44,15 @@ export function dispatchSpaceKey(doc: Document = document): void {
     cancelable: true,
   };
   // Hub focus breaks Colonist's shortcut handling: blur non-typing focus
-  // and dispatch to body/document (game root), never the hub element.
+  // and dispatch to body (game root), never the hub element.
+  // ONE dispatch per key phase, on body only: with bubbles:true the event
+  // still reaches listeners on html/document/window, so body is a strict
+  // superset of document as a target. The old body+document pair fired
+  // Space TWICE — and Space is also End Turn, so the second dispatch was
+  // a latent End Turn if the first one rolled and the prompt flipped
+  // before the duplicate landed.
   const active = doc.activeElement as HTMLElement | null;
   if (active && active !== doc.body && !isTypingTarget(active)) active.blur?.();
   doc.body.dispatchEvent(new KeyboardEvent("keydown", init));
   doc.body.dispatchEvent(new KeyboardEvent("keyup", init));
-  doc.dispatchEvent(new KeyboardEvent("keydown", init));
-  doc.dispatchEvent(new KeyboardEvent("keyup", init));
 }

@@ -1,4 +1,4 @@
-import type { ResourceMap, TradeOffer } from "./types";
+import type { ResourceMap } from "./types";
 import { canonicalPlayerKey } from "../../shared/player-name";
 
 // Colonist resource enum mapping
@@ -9,97 +9,6 @@ const CARD_ENUM_TO_RESOURCE: Record<string, string> = {
   "4": "grain",
   "5": "ore",
 };
-
-// Trade observer selectors - expanded to catch Colonist's trade UI
-const TRADE_SELECTORS = [
-  "[class*='tradeContainer' i]",
-  "[class*='tradeOffer' i]",
-  "[class*='trade-offer' i]",
-  "[data-testid*='trade' i]",
-  "[class*='gameTradeOffers' i]",
-  "[class*='tradeDialog' i]",
-  "[data-trade-id]",
-  "[data-offer-id]",
-  "[aria-label*='trade' i]",
-];
-
-export function findTradeElements(root: ParentNode): HTMLElement[] {
-  const selector = TRADE_SELECTORS.join(",");
-  return Array.from(root.querySelectorAll<HTMLElement>(selector))
-    .filter((element) => !element.closest("#hexkit-overlay-host"));
-}
-
-// Stable per-element ids for trades without data-trade-id/data-offer-id/id.
-// The old fallback used Date.now()+random (a new id every scan, so the
-// observer's processed-set never matched) and element.id is "" — not
-// nullish — when absent, so every id-less trade shared the id "".
-const elementIds = new WeakMap<HTMLElement, string>();
-let elementIdCounter = 0;
-function tradeElementId(element: HTMLElement): string {
-  const explicit = element.dataset.tradeId ?? element.dataset.offerId ?? (element.id || undefined);
-  if (explicit) return explicit;
-  let id = elementIds.get(element);
-  if (!id) {
-    id = `trade-element-${++elementIdCounter}`;
-    elementIds.set(element, id);
-  }
-  return id;
-}
-
-export function parseTradeElement(element: HTMLElement): TradeOffer | null {
-  // Try data attributes first (legacy)
-  const id = tradeElementId(element);
-  const direction = element.dataset.direction?.toLowerCase();
-
-
-  // Parse from DOM structure
-  const requested = parseRequestedFromDOM(element);
-  const offered = parseOfferedFromDOM(element);
-  const inventory = parseInventoryFromDOM(element.ownerDocument);
-  const rejectButton = findRejectButton(element);
-
-
-  // Determine if incoming: if we can identify the structure and it has requested resources
-  // In Colonist UI, "receiving" half = what they want FROM you (your outgoing)
-  // "giving" half = what they give TO you (your incoming)
-  const isIncoming = direction === "incoming" || (requested && Object.keys(requested).length > 0);
-
-  if (!isIncoming || !requested || Object.keys(requested).length === 0 || !inventory || !rejectButton) {
-    return null;
-  }
-
-  return {
-    id,
-    incoming: true,
-    requested,
-    offered,
-    inventory,
-    confidence: "high",
-    rejectButton,
-  };
-}
-
-function parseRequestedFromDOM(tradeElement: HTMLElement): ResourceMap {
-  // "receiving" half = what they want FROM you (your outgoing/resources needed)
-  const receivingHalf = tradeElement.querySelector<HTMLElement>("[class*='receivingHalf' i]");
-  if (!receivingHalf) {
-    return {};
-  }
-
-  const result = parseCardStack(receivingHalf);
-  return result;
-}
-
-function parseOfferedFromDOM(tradeElement: HTMLElement): ResourceMap {
-  // "giving" half = what they give TO you
-  const givingHalf = tradeElement.querySelector<HTMLElement>("[class*='givingHalf' i]");
-  if (!givingHalf) {
-    return {};
-  }
-
-  const result = parseCardStack(givingHalf);
-  return result;
-}
 
 function parseCardStack(container: HTMLElement): ResourceMap {
   const result: ResourceMap = {};
@@ -191,71 +100,11 @@ export function isInLogOrChat(el: Element): boolean {
   ));
 }
 
-function findRejectButton(tradeElement: HTMLElement): HTMLButtonElement | null {
-  // Look for the reject button (X icon) in the trade's right container
-  const rightContainer = tradeElement.querySelector<HTMLElement>("[class*='rightContainer' i]");
-  if (!rightContainer) {
-    return null;
-  }
-
-  // The reject button has the X icon
-  const rejectBtn = rightContainer.querySelector<HTMLButtonElement>(
-    'button:has(img[src*="icon_x"]), [class*="tradeButton" i]:has(img[src*="icon_x"])',
-  );
-  if (rejectBtn) {
-    return rejectBtn;
-  }
-
-  // Fallback: any button with aria-label containing reject/decline
-  const fallbackBtn = rightContainer.querySelector<HTMLButtonElement>(
-    'button[aria-label*="reject" i], button[aria-label*="decline" i]',
-  );
-  if (fallbackBtn) {
-    return fallbackBtn;
-  }
-
-  return null;
-}
-
-export function parseResourceMap(value: string | undefined): ResourceMap | null {
-  if (!value) {
-    return null;
-  }
-
-  try {
-    const parsed: unknown = JSON.parse(value);
-    if (isResourceMap(parsed)) {
-      return parsed;
-    }
-  } catch {
-    // Fall through to the simple resource:quantity format.
-  }
-
-  const result: ResourceMap = {};
-  for (const token of value.split(",")) {
-    const [rawResource, rawQuantity] = token.split(":").map((part) => part.trim());
-    const quantity = Number(rawQuantity);
-    if (!rawResource || !Number.isFinite(quantity) || quantity < 0) {
-      return null;
-    }
-    result[rawResource.toLocaleLowerCase()] = quantity;
-  }
-
-  return Object.keys(result).length > 0 ? result : null;
-}
-
-function isResourceMap(value: unknown): value is ResourceMap {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-
-  return Object.values(value).every((quantity) => typeof quantity === "number" && Number.isFinite(quantity) && quantity >= 0);
-}
-
-// --- Real-DOM helpers (live game uses an "Answer Trade" button that opens a
-// detail view with Accept/Decline; the old speculative selectors for
-// receivingHalf/givingHalf/rightContainer never matched, so auto-reject
-// never fired live).
+// --- Real-DOM helpers (live game uses an "Answer Trade" prompt that opens
+// a trade panel with unnamed X/check controls; the offer itself is parsed
+// from the "wants to give" log row. The old speculative trade-element
+// selectors never matched live and were deleted — click safety: no
+// speculative element may ever receive a decline click).
 
 const RESOURCE_ALIASES: Record<string, string> = {
   lumber: "lumber", wood: "lumber", forest: "lumber",
@@ -618,25 +467,70 @@ export function parseBlockedTradingRow(text: string): BlockedTradingRow | null {
   return { player: m[1].trim(), target: m[3].trim(), blocked: m[2].toLowerCase() === "blocked" };
 }
 
-/** All minimal blocked/unblocked log rows for one target, in DOM order. */
-export function blockedTradingRows(root: ParentNode, target: string | null): BlockedTradingRow[] {
+/**
+ * Only the LOCAL player's blocked/unblocked rows say anything about our
+ * decline toggle. Another player's "X blocked trading with Y" row for
+ * the same target Y must not fool the already-blocked guard (we would
+ * skip a needed decline) or decline verification (we would stop
+ * retrying / misreport). Actor matching is canonical (bot-prefix /
+ * avatar / case variants); a log actor of "You" is always the local
+ * player. If the local name is not yet known, named-actor rows do not
+ * count (fail closed against other players' rows) — in practice the
+ * name is registered at startup / by auto-roll before trades happen.
+ * Pure, unit-tested.
+ */
+export function isLocalBlockedTradingRow(
+  row: BlockedTradingRow,
+  localPlayerName: string | null,
+): boolean {
+  if (/^you$/i.test(row.player.trim())) return true;
+  if (!localPlayerName) return false;
+  return canonicalPlayerKey(row.player) === canonicalPlayerKey(localPlayerName);
+}
+
+export function filterBlockedTradingRows(
+  rows: BlockedTradingRow[],
+  target: string | null,
+  localPlayerName: string | null,
+): BlockedTradingRow[] {
   if (!target) return [];
   const targetKey = canonicalPlayerKey(target);
+  return rows.filter(
+    (r) => canonicalPlayerKey(r.target) === targetKey &&
+      isLocalBlockedTradingRow(r, localPlayerName),
+  );
+}
+
+/** All minimal local blocked/unblocked log rows for one target, DOM order. */
+export function blockedTradingRows(
+  root: ParentNode,
+  target: string | null,
+  localPlayerName: string | null,
+): BlockedTradingRow[] {
+  if (!target) return [];
   const matches = Array.from(root.querySelectorAll<HTMLElement>("div, li, p"))
     .filter((el) => !el.closest("#hexkit-overlay-host"))
     .filter((el) => /\b(?:un)?blocked trading with\b/i.test(el.textContent ?? ""));
   const rows = matches.filter(
     (el) => !matches.some((other) => other !== el && el.contains(other)),
   );
-  return rows
-    .map((el) => parseBlockedTradingRow(el.textContent ?? ""))
-    .filter((r): r is BlockedTradingRow => r !== null && canonicalPlayerKey(r.target) === targetKey);
+  return filterBlockedTradingRows(
+    rows
+      .map((el) => parseBlockedTradingRow(el.textContent ?? ""))
+      .filter((r): r is BlockedTradingRow => r !== null),
+    target,
+    localPlayerName,
+  );
 }
 
 export type BlockedTradingState = { count: number; lastBlocked: boolean | null };
 
-export function blockedTradingState(root: ParentNode, target: string | null): BlockedTradingState {
-  const rows = blockedTradingRows(root, target);
+export function blockedTradingState(
+  root: ParentNode,
+  target: string | null,
+  localPlayerName: string | null,
+): BlockedTradingState {
+  const rows = blockedTradingRows(root, target, localPlayerName);
   return { count: rows.length, lastBlocked: rows.length ? rows[rows.length - 1].blocked : null };
 }
 

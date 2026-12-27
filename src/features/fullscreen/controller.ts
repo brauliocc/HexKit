@@ -1,5 +1,8 @@
 export type FullscreenStateListener = (active: boolean) => void;
 
+/** How long to wait for `fullscreenchange` after a request resolves. */
+const FULLSCREEN_CHANGE_TIMEOUT_MS = 1000;
+
 export class FullscreenController {
   private listener: FullscreenStateListener;
 
@@ -9,10 +12,6 @@ export class FullscreenController {
 
   setListener(listener: FullscreenStateListener): void {
     this.listener = listener;
-  }
-
-  isSupported(): boolean {
-    return "requestFullscreen" in document.documentElement && "exitFullscreen" in document;
   }
 
   isActive(): boolean {
@@ -41,9 +40,17 @@ export class FullscreenController {
           `Fullscreen not granted (${[...new Set(errors)].join("; ") || "no element"}). ` +
           "Edge may require allowing fullscreen for colonist.io in site settings."));
       }
-      const request = (el as HTMLElement & {
-        webkitRequestFullscreen?: () => Promise<void> | void;
-      }).webkitRequestFullscreen?.bind(el) ?? el.requestFullscreen.bind(el);
+      // Prefer the standard API; webkit-prefixed is only a fallback for
+      // engines without it (it returns undefined and reports via event).
+      const request = (typeof el.requestFullscreen === "function"
+        ? el.requestFullscreen.bind(el)
+        : (el as HTMLElement & {
+            webkitRequestFullscreen?: () => Promise<void> | void;
+          }).webkitRequestFullscreen?.bind(el));
+      if (!request) {
+        errors.push("requestFullscreen unavailable");
+        return attempt(index + 1);
+      }
       let result: Promise<void> | void;
       try {
         result = request();
@@ -52,8 +59,12 @@ export class FullscreenController {
         return attempt(index + 1);
       }
       return Promise.resolve(result)
-        .then(() => {
-          if (!document.fullscreenElement) {
+        .then(async () => {
+          // The request promise can resolve before fullscreenElement is
+          // set (and the webkit form has no promise at all): wait for
+          // the change event, with a timeout, before declaring failure
+          // and trying the next candidate element.
+          if (!document.fullscreenElement && !(await waitForFullscreenChange())) {
             throw new Error("fullscreenElement is null after request");
           }
           this.listener(true);
@@ -69,4 +80,21 @@ export class FullscreenController {
   handleFullscreenChange(): void {
     this.listener(this.isActive());
   }
+}
+
+/** Resolves true if fullscreen becomes active within the timeout. */
+function waitForFullscreenChange(): Promise<boolean> {
+  if (document.fullscreenElement) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const finish = (active: boolean): void => {
+      window.clearTimeout(timer);
+      document.removeEventListener("fullscreenchange", onChange);
+      resolve(active);
+    };
+    const onChange = (): void => {
+      if (document.fullscreenElement) finish(true);
+    };
+    const timer = window.setTimeout(() => finish(document.fullscreenElement !== null), FULLSCREEN_CHANGE_TIMEOUT_MS);
+    document.addEventListener("fullscreenchange", onChange);
+  });
 }

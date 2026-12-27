@@ -57,7 +57,7 @@ describe("turn timer statistics", () => {
       2,
     );
     const alice = stats.players.find((p) => p.playerName === "Alice");
-    expect(alice).toMatchObject({ turnsTaken: 1, totalTimeMs: 10000, averageTimeMs: 10000 });
+    expect(alice).toMatchObject({ turnsTaken: 1, totalTimeMs: 10000, averageActiveTimeMs: 10000, maxTimeMs: 10000 });
     expect(stats.currentPlayer).toBe("Bob");
     expect(stats.currentTurnStartTime).toBe(11000);
   });

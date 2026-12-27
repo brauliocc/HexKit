@@ -12,7 +12,9 @@ export function calculateTurnTimerStats(
   currentPlayer: string | null,
   currentTurnNumber: number,
   currentTradeWaitMs = 0,
-  currentTradeOpen = false
+  currentTradeOpen = false,
+  currentTurnElapsedMs?: number,
+  finalized = false
 ): TurnTimerStats {
   const now = Date.now();
 
@@ -37,7 +39,7 @@ export function calculateTurnTimerStats(
     // Sort events by timestamp
     events.sort((a, b) => a.timestamp - b.timestamp);
 
-    const completedTurns: { start: number; end: number; duration: number; active: number }[] = [];
+    const completedTurns: { duration: number; active: number }[] = [];
     let currentTurnStart: number | null = null;
 
     for (const event of events) {
@@ -45,8 +47,6 @@ export function calculateTurnTimerStats(
         currentTurnStart = event.timestamp;
       } else if (event.type === "end" && currentTurnStart !== null) {
         completedTurns.push({
-          start: currentTurnStart,
-          end: event.timestamp,
           duration: event.timestamp - currentTurnStart,
           active: Math.max(0, event.timestamp - currentTurnStart - (event.tradeWaitMs ?? 0)),
         });
@@ -54,43 +54,19 @@ export function calculateTurnTimerStats(
       }
     }
 
-    // Handle current ongoing turn
-    let currentTurnStartTime: number | null = null;
-    let isCurrentTurn = false;
-    if (playerKey === currentKey && currentTurnStartTime !== null) {
-      // This is handled at the stats level
-    } else if (playerKey === currentKey && currentTurnStart !== null) {
-      // Player has a started turn but no end event yet
-      currentTurnStartTime = currentTurnStart;
-      isCurrentTurn = true;
-    }
-
     const durations = completedTurns.map((t) => t.active);
     const totalTimeMs = completedTurns.reduce((sum, t) => sum + t.duration, 0);
     const activeTimeMs = durations.reduce((sum, d) => sum + d, 0);
-    const turnsTaken = durations.length;
-
-    let minTimeMs = 0;
-    let maxTimeMs = 0;
-    let averageTimeMs = 0;
-
-    if (durations.length > 0) {
-      minTimeMs = Math.min(...durations);
-      maxTimeMs = Math.max(...durations);
-      averageTimeMs = totalTimeMs / durations.length;
-    }
 
     players.push({
       playerName,
-      turnsTaken,
+      turnsTaken: durations.length,
       totalTimeMs,
       activeTimeMs,
-      averageTimeMs,
       averageActiveTimeMs: durations.length ? activeTimeMs / durations.length : 0,
-      minTimeMs,
-      maxTimeMs,
-      currentTurnStartTime,
-      isCurrentTurn: false, // Will be set correctly below
+      maxTimeMs: durations.length ? Math.max(...durations) : 0,
+      currentTurnStartTime: null, // set below for the current player
+      isCurrentTurn: false, // set below for the current player
     });
   }
 
@@ -106,37 +82,16 @@ export function calculateTurnTimerStats(
     }
   }
 
-  // Overall stats
-  const allDurations = players.flatMap((p) => {
-    // We need to reconstruct durations from playerEvents for accurate totals
-    const events = playerEvents.get(canonicalPlayerKey(p.playerName)) ?? [];
-    const durations: number[] = [];
-    let turnStart: number | null = null;
-    for (const event of events) {
-      if (event.type === "start") {
-        turnStart = event.timestamp;
-      } else if (event.type === "end" && turnStart !== null) {
-        durations.push(event.timestamp - turnStart);
-        turnStart = null;
-      }
-    }
-    return durations;
-  });
-
-  const totalTurns = allDurations.length;
-  const totalTimeMs = allDurations.reduce((sum, d) => sum + d, 0);
-  const averageTurnTimeMs = totalTurns > 0 ? totalTimeMs / totalTurns : 0;
-
   return {
-    totalTurns,
-    totalTimeMs,
-    averageTurnTimeMs,
     players,
     currentPlayer: currentPlayer ? displayPlayerName(currentPlayer) : null,
     currentTurnStartTime,
     currentTurnNumber,
     currentTradeWaitMs,
     currentTradeOpen,
+    currentTurnElapsedMs: currentTurnElapsedMs
+      ?? (currentTurnStartTime !== null ? Math.max(0, now - currentTurnStartTime) : 0),
+    finalized,
   };
 }
 
@@ -161,12 +116,4 @@ export function formatDuration(ms: number): string {
 export function formatDurationPrecise(ms: number): string {
   if (ms < 0) return "0.0s";
   return `${(ms / MS_TO_SECONDS).toFixed(1)}s`;
-}
-
-/**
- * Gets the current turn elapsed time for the active player
- */
-export function getCurrentTurnElapsed(currentTurnStartTime: number | null): number {
-  if (!currentTurnStartTime) return 0;
-  return Date.now() - currentTurnStartTime;
 }

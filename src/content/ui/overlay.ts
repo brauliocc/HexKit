@@ -2,10 +2,11 @@ declare const __HEXKIT_BUILD__: string;
 import type { DiceStats, DiceStatus, PlayerLuck } from "../../features/dice/types";
 import { deviationRatio } from "../../features/dice/statistics";
 import type { PlayerRobberStats } from "../../features/robber/parser";
-import type { TurnTimerStats, PlayerTurnStats } from "../../features/turn-timer/types";
+import type { TurnTimerStats } from "../../features/turn-timer/types";
 import { formatDuration, formatDurationPrecise } from "../../features/turn-timer/statistics";
 import type { Settings } from "../../shared/settings";
 import { canonicalPlayerKey, displayPlayerName, isPseudoPlayerName } from "../../shared/player-name";
+import { ScanCoalescer, hasExternalMutation } from "../../shared/coalesce";
 
 export type SettingsPatchHandler = (patch: Partial<Settings>) => void | Promise<void>;
 export type OverlayActionHandler = () => void;
@@ -53,15 +54,12 @@ export class HexKitOverlay {
   private readonly root: HTMLDivElement;
   private readonly panel: HTMLDivElement;
   private readonly panelHeader: HTMLDivElement;
-  private readonly settingsPanel: HTMLDivElement;
   private readonly status: HTMLParagraphElement;
   private readonly diceCount: HTMLElement;
   private readonly diceViewButton: HTMLButtonElement;
   private readonly diceView: HTMLDivElement;
   private readonly diceExplanation: HTMLParagraphElement;
   private readonly diceLegend: HTMLSpanElement;
-  private readonly playerLuckCard: HTMLDivElement;
-  private readonly playersTable: HTMLTableSectionElement;
   private readonly currentLuckContainer: HTMLDivElement;
   private readonly turnTimerCard: HTMLDivElement;
   private readonly turnTimerTable: HTMLTableSectionElement;
@@ -73,13 +71,18 @@ export class HexKitOverlay {
   private readonly resetPositionButton: HTMLButtonElement;
   private readonly featureInputs = new Map<keyof Settings, HTMLInputElement>();
   private latestStats: DiceStats | null = null;
-  private finalized = false;
+  // Latest data per tab, rendered lazily: updates for inactive/hidden/
+  // minimized tabs only store + mark dirty; selectTab renders on show.
+  private latestLuck: { players: PlayerLuck[]; finalized: boolean } | null = null;
+  private latestTurnStats: TurnTimerStats | null = null;
+  private latestRobber: PlayerRobberStats[] | null = null;
+  private readonly dirtyTabs = new Set<string>();
   private diceViewMode: DiceViewMode = "table";
   private expanded = false;
-  private settingsOpen = false;
   private colonistFullscreenObserver: MutationObserver | null = null;
   private colonistFullscreenButton: HTMLElement | null = null;
   private colonistFullscreenHandler: ((e: MouseEvent) => void) | null = null;
+  private readonly overrideCoalescer = new ScanCoalescer(() => this.bindColonistFullscreenButton(), 200, 1000);
   // Drag state
   private isDragging = false;
   private dragStartX = 0;
@@ -103,15 +106,12 @@ export class HexKitOverlay {
     this.root = this.shadow.querySelector<HTMLDivElement>(".root")!;
     this.panel = this.shadow.querySelector<HTMLDivElement>(".panel")!;
     this.panelHeader = this.shadow.querySelector<HTMLDivElement>(".panel-header")!;
-    this.settingsPanel = this.shadow.querySelector<HTMLDivElement>(".settings-panel")!;
     this.status = this.shadow.querySelector<HTMLParagraphElement>(".status")!;
     this.diceCount = this.shadow.querySelector<HTMLElement>(".dice-count")!;
     this.diceViewButton = this.shadow.querySelector<HTMLButtonElement>(".dice-view-button")!;
     this.diceView = this.shadow.querySelector<HTMLDivElement>(".dice-view")!;
     this.diceExplanation = this.shadow.querySelector<HTMLParagraphElement>(".dice-explanation")!;
     this.diceLegend = this.shadow.querySelector<HTMLSpanElement>(".dice-legend")!;
-    this.playerLuckCard = this.shadow.querySelector<HTMLDivElement>(".player-luck-card")!;
-    this.playersTable = this.shadow.querySelector<HTMLTableSectionElement>(".players-table-body")!;
     this.currentLuckContainer = this.shadow.querySelector<HTMLDivElement>(".current-luck-container")!;
     this.turnTimerCard = this.shadow.querySelector<HTMLDivElement>(".turn-timer-card")!;
     this.turnTimerTable = this.shadow.querySelector<HTMLTableSectionElement>(".turn-timer-table-body")!;
@@ -203,6 +203,7 @@ export class HexKitOverlay {
       settings: true,
     };
     if (!enabled[tab]) tab = "settings";
+    const tabChanged = tab !== this.currentTab;
     this.currentTab = tab;
     for (const [key, cards] of this.tabCards) {
       const active = key === tab;
@@ -210,9 +211,39 @@ export class HexKitOverlay {
       const btn = this.tabButtons.get(key);
       if (btn) { btn.hidden = !enabled[key]; btn.setAttribute("aria-selected", String(active)); btn.classList.toggle("tab-active", active); }
     }
-    this.settingsOpen = tab === "settings";
-    this.panel.scrollTop = 0;
+    this.settingsButton.setAttribute("aria-expanded", String(tab === "settings"));
+    // Only reset scroll on an actual tab change: update() re-selects the
+    // current tab on every settings patch and must not yank the panel
+    // back to the top while the user is reading it.
+    if (tabChanged) this.panel.scrollTop = 0;
+    if (this.dirtyTabs.has(tab) && this.isPanelVisible()) {
+      this.dirtyTabs.delete(tab);
+      this.renderTab(tab);
+    }
     if (persist && this.settings.panelTab !== tab) void this.onSettingsPatch({ panelTab: tab });
+  }
+
+  private isPanelVisible(): boolean {
+    return this.expanded && !this.panel.hidden && !this.settings.panelMinimized && this.settings.panelEnabled;
+  }
+
+  private canRender(tab: string): boolean {
+    return this.currentTab === tab && this.isPanelVisible();
+  }
+
+  private renderTab(tab: string): void {
+    if (tab === "dice" && this.latestStats) this.renderDiceStats(this.latestStats);
+    else if (tab === "players" && this.latestLuck) this.renderPlayerLuck(this.latestLuck.players, this.latestLuck.finalized);
+    else if (tab === "timer" && this.latestTurnStats) this.renderTurnTimerStats(this.latestTurnStats);
+    else if (tab === "robber" && this.latestRobber) this.renderRobberStats(this.latestRobber);
+  }
+
+  /** Render the current tab if it accumulated updates while hidden. */
+  private renderCurrentTabIfDirty(): void {
+    if (this.dirtyTabs.has(this.currentTab) && this.isPanelVisible()) {
+      this.dirtyTabs.delete(this.currentTab);
+      this.renderTab(this.currentTab);
+    }
   }
 
   mount(): void {
@@ -246,6 +277,7 @@ export class HexKitOverlay {
     this.minimizeButton.setAttribute("aria-expanded", String(!panelMinimized));
     this.minimizeButton.textContent = panelMinimized ? "□" : "—";
     this.minimizeButton.title = panelMinimized ? "Expand panel" : "Minimize panel";
+    if (!panelMinimized) this.renderCurrentTabIfDirty();
   }
 
   private toggleMinimized(): void {
@@ -308,7 +340,7 @@ export class HexKitOverlay {
     this.panel.style.top = `${constrainedY}px`;
   }
 
-  private onDragEnd(e: MouseEvent): void {
+  private onDragEnd(): void {
     if (!this.isDragging) return;
 
     this.isDragging = false;
@@ -322,6 +354,9 @@ export class HexKitOverlay {
   update(settings: Settings): void {
     const wasMinimized = this.settings.panelMinimized;
     const wasPositionSet = this.settings.panelX >= 0 && this.settings.panelY >= 0;
+    const fullscreenOverrideChanged =
+      this.settings.fullscreenEnabled !== settings.fullscreenEnabled ||
+      this.settings.overrideFullscreenButton !== settings.overrideFullscreenButton;
 
     this.settings = settings;
     this.root.toggleAttribute("data-panel-disabled", !settings.panelEnabled);
@@ -331,13 +366,7 @@ export class HexKitOverlay {
       this.toggleButton.setAttribute("aria-expanded", "false");
     }
     this.root.classList.toggle("compact", settings.compactMode);
-    // Exactly one luck card at a time: live during the game, end-game after
-    // finalize. update() used to unhide both on every settings change.
-    this.playerLuckCard.hidden = true;
-    this.currentLuckContainer.hidden = !settings.playerLuckEnabled || this.currentTab !== "players";
-    this.turnTimerCard.hidden = !settings.turnTimerEnabled;
-    const diceCard = this.shadow.querySelector<HTMLElement>(".dice-card");
-    if (diceCard) diceCard.hidden = !settings.diceTrackingEnabled;
+    // Per-tab card visibility is selectTab's job (called below).
     this.fullscreenButton.hidden = !settings.fullscreenEnabled;
     this.diceLegend.hidden = !settings.showDeviation;
     this.selectTab(settings.panelTab || "dice", false);
@@ -351,7 +380,8 @@ export class HexKitOverlay {
     }
 
     if (this.latestStats) {
-      this.renderDiceStats(this.latestStats);
+      if (this.canRender("dice")) this.renderDiceStats(this.latestStats);
+      else this.dirtyTabs.add("dice");
     }
 
     this.toggleButton.setAttribute("aria-label", settings.panelEnabled ? "Open HexKit panel" : "Open HexKit settings");
@@ -371,65 +401,75 @@ export class HexKitOverlay {
       this.panel.style.position = "";
     }
 
-    this.maybeOverrideColonistFullscreen();
+    // Re-arm the Colonist fullscreen override only when the settings
+    // that gate it actually change; the watcher itself survives button
+    // replacement (see maybeOverrideColonistFullscreen).
+    if (fullscreenOverrideChanged ||
+        (settings.fullscreenEnabled && settings.overrideFullscreenButton && !this.colonistFullscreenObserver)) {
+      this.maybeOverrideColonistFullscreen();
+    }
   }
 
+  /**
+   * Intercept Colonist's fullscreen button with native fullscreen.
+   * Armed only when BOTH fullscreenEnabled and overrideFullscreenButton
+   * are on (same gate as the F-key path in the content script); when
+   * disarmed the button is left completely alone.
+   *
+   * A lightweight watcher stays installed while armed so the intercept
+   * survives Colonist replacing the button node (React re-render): it
+   * re-binds only when the bound button detaches or a mutation adds a
+   * node matching/containing a fullscreen button, coalesced at 200ms.
+   */
   private maybeOverrideColonistFullscreen(): void {
-    // Clean up any existing override
-    if (this.colonistFullscreenButton && this.colonistFullscreenHandler) {
-      this.colonistFullscreenButton.removeEventListener("click", this.colonistFullscreenHandler, true);
-      this.colonistFullscreenHandler = null;
-      // Restore original display
-      this.colonistFullscreenButton.style.display = "";
-    }
-    if (this.colonistFullscreenObserver) {
-      this.colonistFullscreenObserver.disconnect();
+    const armed = this.settings.fullscreenEnabled && this.settings.overrideFullscreenButton;
+    if (!armed) {
+      this.unbindColonistFullscreenButton();
+      this.colonistFullscreenObserver?.disconnect();
       this.colonistFullscreenObserver = null;
-    }
-
-    // Only override if setting is enabled
-    if (!this.settings.overrideFullscreenButton) {
-      this.colonistFullscreenButton = null;
+      this.overrideCoalescer.cancel();
       return;
     }
-
-    // Find Colonist's fullscreen button (might be an <img> inside a clickable wrapper)
-    const findButton = (): HTMLElement | null => {
-      for (const selector of COLONIST_CHAT_SELECTORS.fullscreenButton) {
-        const el = document.querySelector<HTMLElement>(selector);
-        if (el) {
-          // If it's an img, find the clickable parent (button, div with click handler, etc.)
-          if (el.tagName === "IMG") {
-            const parent = el.closest('button, [role="button"], [onclick], [data-testid*="fullscreen"], div[class*="fullScreen"], div[class*="FullScreen"]') as HTMLElement | null;
-            return parent ?? el;
-          }
-          return el;
-        }
-      }
-      return null;
-    };
-
-    this.colonistFullscreenButton = findButton();
-    if (this.colonistFullscreenButton) {
-      // Add our click handler for native fullscreen (capture phase to intercept first)
-      // Keep the button visible - we just want to change its behavior
-      this.colonistFullscreenHandler = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        void this.onFullscreen();
-      };
-      // Use capture phase to intercept before Colonist's handler
-      this.colonistFullscreenButton.addEventListener("click", this.colonistFullscreenHandler, true);
-    } else {
-      // Watch for it to appear
-      if (!this.colonistFullscreenObserver) {
-        this.colonistFullscreenObserver = new MutationObserver(() => {
-          this.maybeOverrideColonistFullscreen();
-        });
-        this.colonistFullscreenObserver.observe(document.body, { childList: true, subtree: true });
-      }
+    this.bindColonistFullscreenButton();
+    if (!this.colonistFullscreenObserver && document.body) {
+      const selector = COLONIST_CHAT_SELECTORS.fullscreenButton.join(",");
+      this.colonistFullscreenObserver = new MutationObserver((mutations) => {
+        if (!hasExternalMutation(mutations)) return;
+        const boundGone = !this.colonistFullscreenButton?.isConnected;
+        const candidateAdded = mutations.some((mutation) =>
+          Array.from(mutation.addedNodes).some((node) =>
+            node instanceof Element && (node.matches(selector) || node.querySelector(selector) !== null)));
+        if (boundGone || candidateAdded) this.overrideCoalescer.schedule();
+      });
+      this.colonistFullscreenObserver.observe(document.body, { childList: true, subtree: true });
     }
+  }
+
+  private unbindColonistFullscreenButton(): void {
+    if (this.colonistFullscreenButton && this.colonistFullscreenHandler) {
+      this.colonistFullscreenButton.removeEventListener("click", this.colonistFullscreenHandler, true);
+    }
+    this.colonistFullscreenButton = null;
+    this.colonistFullscreenHandler = null;
+  }
+
+  private bindColonistFullscreenButton(): void {
+    if (!this.settings.fullscreenEnabled || !this.settings.overrideFullscreenButton) return;
+    const button = findColonistFullscreenButton();
+    if (button === this.colonistFullscreenButton && this.colonistFullscreenHandler) return;
+    this.unbindColonistFullscreenButton();
+    this.colonistFullscreenButton = button;
+    if (!button) return; // watcher re-binds when it appears
+    // Capture phase to intercept before Colonist's handler; keep the
+    // button visible, just change its behavior.
+    this.colonistFullscreenHandler = (e) => {
+      if (!this.settings.fullscreenEnabled || !this.settings.overrideFullscreenButton) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      void this.onFullscreen();
+    };
+    button.addEventListener("click", this.colonistFullscreenHandler, true);
   }
 
   setSummaryState(state: string): void {
@@ -454,7 +494,39 @@ export class HexKitOverlay {
 
   setDiceStats(stats: DiceStats): void {
     this.latestStats = stats;
-    this.renderDiceStats(stats);
+    if (this.canRender("dice")) this.renderDiceStats(stats);
+    else this.dirtyTabs.add("dice");
+    if (this.canRender("robber")) this.updateRobberSummary();
+    else if (this.latestRobber) this.dirtyTabs.add("robber");
+  }
+
+  /**
+   * Drop every per-game value: known players (robber zero-row seeding),
+   * latest dice stats (sevens summary), finalized flag, and the rendered
+   * luck/timer/robber tables. Called on Reset and on new-game navigation
+   * so the previous game's players/stats never carry over.
+   */
+  clearGameState(): void {
+    this.knownPlayers.clear();
+    this.latestStats = null;
+    this.latestLuck = null;
+    this.latestTurnStats = null;
+    this.latestRobber = null;
+    this.dirtyTabs.clear();
+    this.diceCount.textContent = "0 tracked rolls";
+    const inner = this.diceView.querySelector<HTMLElement>(".hk-dice-view-inner") ?? this.diceView;
+    inner.innerHTML = '<p class="empty-cell">Waiting for a visible dice event.</p>';
+    this.setPlayerLuck([], false);
+    this.turnTimerTable.innerHTML = `<tr><td class="empty-cell" colspan="6">No turn data recorded yet.</td></tr>`;
+    this.currentTurnDisplay.innerHTML = `
+      <div class="current-turn-waiting">
+        <span class="current-turn-label">Waiting for turn data...</span>
+      </div>
+    `;
+    const robberBody = this.shadow.querySelector<HTMLTableSectionElement>(".robber-table-body");
+    if (robberBody) {
+      robberBody.innerHTML = `<tr><td class="empty-cell" colspan="4">No robber events recorded yet.</td></tr>`;
+    }
     this.updateRobberSummary();
   }
 
@@ -503,25 +575,12 @@ export class HexKitOverlay {
 
   setPlayerLuck(players: PlayerLuck[], finalized = true): void {
     for (const p of players) if (!isPseudoPlayerName(p.playerName)) this.knownPlayers.add(p.playerName);
-    this.finalized = finalized;
-    // End-game luck card (finalized)
-    this.playerLuckCard.hidden = true; // merged into single Luck view below
-    this.playersTable.innerHTML = players.length === 0
-      ? `<tr><td class="empty-cell" colspan="4">No player-attributed rolls yet.</td></tr>`
-      : players.map((player) => `
-        <tr>
-          <th scope="row">${escapeText(player.playerName)}</th>
-          <td>${player.rolls}</td>
-          <td>
-            <strong>${player.total} / ${player.expectedTotal}</strong>
-            <small class="luck-detail">avg ${player.average.toFixed(1)} · Δ ${formatSigned(player.deviation)} · z ${formatScore(player.zScore)}</small>
-          </td>
-          <td><span class="luck-label luck-${player.status}">${player.status === "insufficient" ? "too few rolls" : statusLabel(player.status)}</span></td>
-        </tr>
-      `).join("");
+    this.latestLuck = { players, finalized };
+    if (this.canRender("players")) this.renderPlayerLuck(players, finalized);
+    else this.dirtyTabs.add("players");
+  }
 
-    // Current luck container (shows during game). Render into the body
-    // element so the card heading is not wiped out.
+  private renderPlayerLuck(players: PlayerLuck[], finalized: boolean): void {
     this.currentLuckContainer.hidden = !this.settings.playerLuckEnabled || this.currentTab !== "players";
     const luckHeading = this.currentLuckContainer.querySelector("strong");
     if (luckHeading) luckHeading.textContent = finalized ? "Final luck" : "Luck";
@@ -544,11 +603,18 @@ export class HexKitOverlay {
       return;
     }
     for (const p of stats.players) if (!isPseudoPlayerName(p.playerName)) this.knownPlayers.add(p.playerName);
+    this.latestTurnStats = stats;
+    if (this.canRender("timer")) this.renderTurnTimerStats(stats);
+    else this.dirtyTabs.add("timer");
+  }
+
+  private renderTurnTimerStats(stats: TurnTimerStats): void {
     this.turnTimerCard.hidden = this.currentTab !== "timer";
 
-    // Current turn display
+    // Current turn display. Elapsed comes from the tracker so it freezes
+    // at finalize instead of growing with Date.now() after game end.
     if (stats.currentPlayer && stats.currentTurnStartTime) {
-      const elapsed = Date.now() - stats.currentTurnStartTime;
+      const elapsed = stats.currentTurnElapsedMs;
       const minutes = Math.floor(elapsed / 60000);
       const seconds = Math.floor((elapsed % 60000) / 1000);
       this.currentTurnDisplay.innerHTML = `
@@ -591,6 +657,12 @@ export class HexKitOverlay {
   }
 
   setRobberStats(players: PlayerRobberStats[]): void {
+    this.latestRobber = players;
+    if (this.canRender("robber")) this.renderRobberStats(players);
+    else this.dirtyTabs.add("robber");
+  }
+
+  private renderRobberStats(players: PlayerRobberStats[]): void {
     const card = this.shadow.querySelector<HTMLDivElement>(".robber-card");
     const body = this.shadow.querySelector<HTMLTableSectionElement>(".robber-table-body");
     if (!card || !body) return;
@@ -615,7 +687,7 @@ export class HexKitOverlay {
       if (isPseudoPlayerName(name)) continue;
       const key = canonicalPlayerKey(name);
       if (!merged.has(key)) {
-        merged.set(key, { playerName: displayPlayerName(name), stolenFromTimes: 0, stolenCards: 0, stealsMade: 0, robberMoves: 0, knightsUsed: 0, blocks: 0, resourcesMissed: 0, missedByResource: {} });
+        merged.set(key, { playerName: displayPlayerName(name), stolenFromTimes: 0, stolenCards: 0, blocks: 0, resourcesMissed: 0, missedByResource: {} });
       }
     }
     const real = [...merged.values()].sort((a, b) => a.playerName.localeCompare(b.playerName));
@@ -631,15 +703,21 @@ export class HexKitOverlay {
   }
 
   refreshTheme(): void {
-    const rootStyle = getComputedStyle(document.documentElement);
-    const bodyStyle = document.body ? getComputedStyle(document.body) : undefined;
     const themeHint = document.documentElement.dataset.theme ?? document.body?.dataset.theme;
-    const background = rootStyle.backgroundColor || bodyStyle?.backgroundColor || "";
-    const isDark = themeHint?.toLowerCase().includes("dark") || looksDark(background) || (
-      !themeHint && window.matchMedia("(prefers-color-scheme: dark)").matches
-    );
-
-    this.host.dataset.theme = isDark ? "dark" : "light";
+    let isDark: boolean;
+    if (themeHint) {
+      // Explicit hint: no getComputedStyle needed at all. The theme
+      // observer fires on every class/style change on html/body, and
+      // style recalculation there was pure waste when Colonist already
+      // declares its theme.
+      isDark = themeHint.toLowerCase().includes("dark");
+    } else {
+      const background = getComputedStyle(document.documentElement).backgroundColor ||
+        (document.body ? getComputedStyle(document.body).backgroundColor : "");
+      isDark = looksDark(background) || window.matchMedia("(prefers-color-scheme: dark)").matches;
+    }
+    const theme = isDark ? "dark" : "light";
+    if (this.host.dataset.theme !== theme) this.host.dataset.theme = theme;
   }
 
   private toggleExpanded(): void {
@@ -650,23 +728,13 @@ export class HexKitOverlay {
       this.panel.hidden = false;
       this.toggleButton.setAttribute("aria-expanded", "true");
       void this.onSettingsPatch({ panelEnabled: true });
+      this.renderCurrentTabIfDirty();
       return;
     }
     this.expanded = !this.expanded;
     this.panel.hidden = !this.expanded;
     this.toggleButton.setAttribute("aria-expanded", String(this.expanded));
-  }
-
-  private toggleSettings(): void {
-    this.settingsOpen = !this.settingsOpen;
-    this.settingsPanel.hidden = !this.settingsOpen;
-    this.settingsButton.setAttribute("aria-expanded", String(this.settingsOpen));
-  }
-
-  private closeSettings(): void {
-    this.settingsOpen = false;
-    this.settingsPanel.hidden = true;
-    this.settingsButton.setAttribute("aria-expanded", "false");
+    if (this.expanded) this.renderCurrentTabIfDirty();
   }
 
   private template(): string {
@@ -716,20 +784,6 @@ export class HexKitOverlay {
             <p class="dice-explanation">Now = observed count. Expected = rolls × 2d6 chance. Ratio in ( ) = observed % ÷ expected % (1.00 = exactly as expected).</p>
             <div class="dice-view">
               <div class="table-wrap"><table><thead><tr><th scope="col">Sum</th><th scope="col">Now</th><th scope="col">Expected</th><th scope="col">Chance</th><th scope="col">Δ / status</th></tr></thead><tbody><tr><td class="empty-cell" colspan="5">Waiting for a visible dice event.</td></tr></tbody></table></div>
-            </div>
-          </div>
-          <div class="player-luck-card" hidden>
-            <div class="dice-card-heading">
-              <div>
-                <span class="summary-label">End-game luck</span>
-                <strong>Player roll summary</strong>
-              </div>
-            </div>
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th scope="col">Player</th><th scope="col">Rolls</th><th scope="col">Total / expected</th><th scope="col">Result</th></tr></thead>
-                <tbody class="players-table-body"></tbody>
-              </table>
             </div>
           </div>
           <div class="current-luck-container" hidden>
@@ -800,16 +854,26 @@ export class HexKitOverlay {
 }
 
 
+function findColonistFullscreenButton(): HTMLElement | null {
+  for (const selector of COLONIST_CHAT_SELECTORS.fullscreenButton) {
+    const el = document.querySelector<HTMLElement>(selector);
+    if (!el) continue;
+    // If it's an img, find the clickable parent (button, div with click handler, etc.)
+    if (el.tagName === "IMG") {
+      const parent = el.closest('button, [role="button"], [onclick], [data-testid*="fullscreen"], div[class*="fullScreen"], div[class*="FullScreen"]') as HTMLElement | null;
+      return parent ?? el;
+    }
+    return el;
+  }
+  return null;
+}
+
 function renderTableView(
   sums: DiceStats["sums"],
   showObserved: boolean,
   showExpected: boolean,
   showDeviation: boolean,
 ): string {
-  // Determine header status classes based on overall deviation
-  const hasAbove = sums.some(s => s.status === "above");
-  const hasBelow = sums.some(s => s.status === "below");
-
   const headers = ["<th scope=\"col\">Roll</th>"];
   if (showObserved) headers.push("<th scope=\"col\" class=\"header-average\">Count</th>");
   if (showExpected) headers.push("<th scope=\"col\" class=\"header-average\">Expected</th><th scope=\"col\" class=\"header-average\">Prob</th>");
@@ -917,7 +981,6 @@ function renderBellCurveView(
   const bars = sums.map((stat) => {
     const observedPct = showObserved ? (stat.observed / referenceMax) * 100 : 0;
     const expectedPct = showExpected ? (stat.expected / referenceMax) * 100 : 0;
-    const status = showDeviation ? stat.status : "neutral";
     const statusClass = showDeviation ? `status-${stat.status}` : "";
     const ratioValue = deviationRatio(stat.observed, stat.probability > 0 ? stat.expected / stat.probability : 0, stat.probability);
       const ratio = ratioValue !== null ? ratioValue.toFixed(2) : "—";
@@ -1178,8 +1241,7 @@ const STYLES = `
   .summary-label { color: var(--hexkit-muted); display: block; font-size: 11px; margin-bottom: 3px; }
   .summary-card strong { display: block; font-size: 14px; }
   .status { color: var(--hexkit-muted); font-size: 12px; line-height: 1.45; margin: 5px 0 0; overflow-wrap: break-word; }
-  .dice-card, .player-luck-card { border: 1px solid var(--hexkit-border); border-radius: 13px; margin: 0 14px 10px; overflow: hidden; }
-  .player-luck-card[hidden] { display: none; }
+  .dice-card { border: 1px solid var(--hexkit-border); border-radius: 13px; margin: 0 14px 10px; overflow: hidden; }
   .dice-card-heading { align-items: center; display: flex; gap: 8px; justify-content: space-between; padding: 11px 12px 9px; }
   .dice-card-tools { align-items: flex-end; display: flex; flex-direction: column; gap: 7px; }
   .dice-count { display: block; font-size: 13px; }
@@ -1190,7 +1252,7 @@ const STYLES = `
   .dice-explanation { color: var(--hexkit-muted); font-size: 10.5px; line-height: 1.45; margin: 0; padding: 0 12px 9px; overflow-wrap: break-word; }
   .table-wrap { overflow-x: auto; overflow-y: visible; }
   .tab-bar { display: flex; gap: 3px; flex-wrap: nowrap; margin: 8px 10px; }
-  .dice-card, .player-luck-card, .current-luck-container, .turn-timer-card, .robber-card, .settings-panel { margin: 0 14px 10px; }
+  .dice-card, .current-luck-container, .turn-timer-card, .robber-card, .settings-panel { margin: 0 14px 10px; }
   .build-stamp { padding: 0 16px; margin: 6px 0 0; font-size: 10px; opacity: 0.65; }
   .tab-button { flex: 1 1 0; min-width: 0; padding: 6px 1px; font-size: 11px; letter-spacing: -.01em; border-radius: 8px; border: 1px solid var(--hexkit-border, #ccc); background: transparent; color: inherit; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tab-button.tab-active { background: var(--hexkit-accent, #2563eb); color: #fff; }
@@ -1199,8 +1261,6 @@ const STYLES = `
   .turn-timer-card th:first-child, .turn-timer-card td:first-child { width: 34%; }
   .robber-card th:first-child, .robber-card td:first-child { width: 40%; }
   .turn-timer-card th, .turn-timer-card td, .robber-card th, .robber-card td { padding: 6px 4px; }
-  .player-luck-card table { font-size: 12px; }
-  .player-luck-card th, .player-luck-card td { padding: 7px 6px; }
   .turn-timer-card th, .turn-timer-card td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .turn-timer-table-body th { white-space: nowrap; }
   .current-badge { white-space: nowrap; }
@@ -1309,10 +1369,10 @@ const STYLES = `
   .compact .panel { width: min(300px, calc(100vw - 32px)); font-size: 12px; }
   .compact .tab-bar { margin: 8px 8px; gap: 2px; }
   .compact .tab-button { font-size: 10.5px; padding: 5px 0; }
-  .compact .dice-card, .compact .player-luck-card, .compact .current-luck-container, .compact .turn-timer-card, .compact .robber-card, .compact .settings-panel { margin: 0 8px 6px; }
+  .compact .dice-card, .compact .current-luck-container, .compact .turn-timer-card, .compact .robber-card, .compact .settings-panel { margin: 0 8px 6px; }
   .compact .panel-header { padding: 10px 12px 8px; }
   .compact .summary-card { padding: 8px 10px; }
-  .compact .dice-card, .compact .player-luck-card, .compact .current-luck-container, .compact .turn-timer-card { margin: 0 8px 6px; }
+  .compact .dice-card, .compact .current-luck-container, .compact .turn-timer-card { margin: 0 8px 6px; }
   .compact .summary-card, .compact .placeholder-card { margin: 0 8px 6px; }
   [data-panel-disabled="true"] .panel { display: none; }
 

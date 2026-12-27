@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, loadSettings, resetSettings, saveSettings, type Settings } from "../shared/settings";
+import { DEFAULT_SETTINGS, loadSettings, resetSettings, sanitizeSettings, saveSettings, subscribeToSettings, type Settings } from "../shared/settings";
 import "./styles.css";
 
 const app = document.querySelector<HTMLElement>("#app")!;
@@ -57,3 +57,14 @@ async function render(): Promise<void> {
 }
 
 void render();
+
+// Reflect changes made elsewhere (in-page panel, another options tab)
+// without a reload. Own saves echo back through here too; applying them
+// is idempotent.
+subscribeToSettings((patch) => {
+  settings = sanitizeSettings({ ...settings, ...patch });
+  app.querySelectorAll<HTMLInputElement>("input[data-setting]").forEach((input) => {
+    const key = input.dataset.setting as keyof Settings;
+    if (typeof settings[key] === "boolean") input.checked = settings[key] as boolean;
+  });
+});

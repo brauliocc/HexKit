@@ -96,33 +96,88 @@ function hasChromeStorage(): boolean {
   return hasChrome && Boolean(chrome.storage?.sync);
 }
 
+/** Keep only well-typed values for known keys; invalid entries are dropped, never defaulted over stored values. */
+export function sanitizeSettingsPatch(patch: Partial<Settings>): Partial<Settings> {
+  const clean: Partial<Settings> = {};
+  if (typeof patch.panelTab === "string" && ["dice", "players", "timer", "robber", "settings"].includes(patch.panelTab)) {
+    clean.panelTab = patch.panelTab;
+  }
+  for (const key of BOOLEAN_KEYS) {
+    const value = patch[key];
+    if (typeof value === "boolean") (clean as Record<string, unknown>)[key] = value;
+  }
+  for (const key of NUMBER_KEYS) {
+    const value = patch[key];
+    if (typeof value === "number" && Number.isFinite(value)) (clean as Record<string, unknown>)[key] = value;
+  }
+  return clean;
+}
+
+// Last known full settings in this context. saveSettings writes only the
+// patch keys (no read-modify-write-all, so concurrent writers in other
+// contexts cannot clobber each other) and merges the patch into this
+// cache for its return value. loadSettings and storage-change events
+// keep the cache current.
+let cachedSettings: Settings | null = null;
+
+// Serialize writes: rapid toggles/drag-end saves must land in order, and
+// a failed write must not break the chain for later saves.
+let writeQueue: Promise<void> = Promise.resolve();
+function enqueueWrite<T>(write: () => Promise<T>): Promise<T> {
+  const result = writeQueue.then(write);
+  writeQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
 export async function loadSettings(): Promise<Settings> {
   if (!hasChromeStorage()) {
-    return { ...DEFAULT_SETTINGS };
+    cachedSettings = { ...DEFAULT_SETTINGS };
+    return { ...cachedSettings };
   }
-
-  const stored = await chrome.storage.sync.get(DEFAULT_SETTINGS);
-  return sanitizeSettings(stored);
+  try {
+    const stored = await chrome.storage.sync.get(DEFAULT_SETTINGS);
+    cachedSettings = sanitizeSettings(stored);
+  } catch (error) {
+    // A storage failure must not leave the page without an overlay:
+    // fall back to defaults (the next save re-persists).
+    console.error("[HexKit] settings load failed; using defaults", error);
+    cachedSettings = { ...DEFAULT_SETTINGS };
+  }
+  return { ...cachedSettings };
 }
 
-export async function saveSettings(patch: Partial<Settings>): Promise<Settings> {
-  const next = sanitizeSettings({ ...(await loadSettings()), ...patch });
-
-  if (hasChromeStorage()) {
-    await chrome.storage.sync.set({ ...next, settingsVersion: SETTINGS_VERSION });
-  }
-
-  return next;
+export function saveSettings(patch: Partial<Settings>): Promise<Settings> {
+  const clean = sanitizeSettingsPatch(patch);
+  return enqueueWrite(async () => {
+    cachedSettings = sanitizeSettings({ ...(cachedSettings ?? DEFAULT_SETTINGS), ...clean });
+    if (hasChromeStorage() && Object.keys(clean).length > 0) {
+      try {
+        await chrome.storage.sync.set({ ...clean, settingsVersion: SETTINGS_VERSION });
+      } catch (error) {
+        // Surface, never reject: callers fire-and-forget saves, and an
+        // unhandled rejection would also strand the in-memory state.
+        console.error("[HexKit] settings save failed", error);
+      }
+    }
+    return { ...cachedSettings };
+  });
 }
 
-export async function resetSettings(): Promise<Settings> {
-  const defaults = { ...DEFAULT_SETTINGS };
-
-  if (hasChromeStorage()) {
-    await chrome.storage.sync.set({ ...defaults, settingsVersion: SETTINGS_VERSION });
-  }
-
-  return defaults;
+export function resetSettings(): Promise<Settings> {
+  return enqueueWrite(async () => {
+    cachedSettings = { ...DEFAULT_SETTINGS };
+    if (hasChromeStorage()) {
+      try {
+        await chrome.storage.sync.set({ ...cachedSettings, settingsVersion: SETTINGS_VERSION });
+      } catch (error) {
+        console.error("[HexKit] settings reset failed", error);
+      }
+    }
+    return { ...cachedSettings };
+  });
 }
 
 export function subscribeToSettings(listener: (settings: Partial<Settings>) => void): () => void {
@@ -156,6 +211,7 @@ export function subscribeToSettings(listener: (settings: Partial<Settings>) => v
     }
 
     if (Object.keys(patch).length > 0) {
+      if (cachedSettings) cachedSettings = sanitizeSettings({ ...cachedSettings, ...patch });
       listener(patch);
     }
   };

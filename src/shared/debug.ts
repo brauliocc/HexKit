@@ -6,13 +6,13 @@
  */
 let enabled = true;
 const lastLoggedAt = new Map<string, number>();
+// Throttle keys embed dynamic text (fingerprints, row text); cap the map
+// so a long game cannot grow it without bound. Oldest entries evict first
+// (Map preserves insertion order).
+const MAX_THROTTLE_KEYS = 256;
 
 export function setDebugLogsEnabled(value: boolean): void {
   enabled = value;
-}
-
-export function debugLogsEnabled(): boolean {
-  return enabled;
 }
 
 export function hexkitLog(category: string, message: string, data?: unknown): void {
@@ -30,6 +30,12 @@ export function hexkitLogThrottled(category: string, message: string, intervalMs
   const key = `${category}:${message}`;
   const now = Date.now();
   if (now - (lastLoggedAt.get(key) ?? 0) < intervalMs) return;
+  lastLoggedAt.delete(key); // refresh recency before re-inserting
   lastLoggedAt.set(key, now);
+  while (lastLoggedAt.size > MAX_THROTTLE_KEYS) {
+    const oldest = lastLoggedAt.keys().next().value;
+    if (oldest === undefined) break;
+    lastLoggedAt.delete(oldest);
+  }
   hexkitLog(category, message, data);
 }

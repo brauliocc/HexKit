@@ -1,13 +1,14 @@
 import { FullscreenController } from "../features/fullscreen/controller";
-import { DiceTracker } from "../features/dice/tracker";
+import { DiceTracker, type DiceTrackerState } from "../features/dice/tracker";
 import { TradeObserver } from "../features/trades/observer";
-import { TurnTimerTracker } from "../features/turn-timer";
-import { RobberTracker } from "../features/robber/tracker";
-import { AutoRollTracker, getCurrentUserName } from "../features/auto-roll";
+import { TurnTimerTracker, type TurnTimerTrackerState } from "../features/turn-timer/tracker";
+import { RobberTracker, type RobberTrackerState } from "../features/robber/tracker";
+import { AutoRollTracker, getCurrentUserName, type DevCardState } from "../features/auto-roll";
 import { setLocalPlayerName, getLocalPlayerName } from "../shared/player-name";
 import type { DiceStats } from "../features/dice/types";
 import type { TurnTimerStats } from "../features/turn-timer/types";
-import { loadSettings, sanitizeSettings, saveSettings, subscribeToSettings, type Settings } from "../shared/settings";
+import { DEFAULT_SETTINGS, loadSettings, sanitizeSettings, saveSettings, subscribeToSettings, type Settings } from "../shared/settings";
+import { ScanCoalescer, hasExternalMutation } from "../shared/coalesce";
 import { findDiceHistoryRoot, findGameEndSignal, hasVisibleGameEndText } from "./dom-discovery";
 import { HexKitOverlay } from "./ui/overlay";
 import { detectPromptState } from "../shared/prompt";
@@ -21,8 +22,14 @@ async function start(): Promise<void> {
     return;
   }
 
-  const initialSettings = await loadSettings();
-  let settings: Settings = initialSettings;
+  // A settings load failure must not leave the page without an overlay.
+  let settings: Settings;
+  try {
+    settings = await loadSettings();
+  } catch (error) {
+    console.error("[HexKit] settings load failed; using defaults", error);
+    settings = { ...DEFAULT_SETTINGS };
+  }
   setDebugLogsEnabled(settings.debugLogsEnabled);
   hexkitLog("INIT", "HexKit content script started", {
     robberTrackingEnabled: settings.robberTrackingEnabled,
@@ -37,6 +44,15 @@ async function start(): Promise<void> {
   let tradeObserver: TradeObserver | null = null;
   let latestStats: DiceStats | null = null;
   let finalized = false;
+  // Per-game lifecycle: every tracker (dice, robber, turn timer, dev-card
+  // state) is keyed on the game URL. SPA navigation to a new game stops
+  // and recreates them with no carryover; toggling a feature off/on
+  // within the same game restores its saved state instead.
+  let lifecycleGameUrl = window.location.href;
+  let savedDiceState: DiceTrackerState | null = null;
+  let savedRobberState: RobberTrackerState | null = null;
+  let savedTurnTimerState: TurnTimerTrackerState | null = null;
+  let savedDevCardState: DevCardState | null = null;
   const fullscreen = new FullscreenController();
 
   const overlay = new HexKitOverlay(settings, async (patch) => {
@@ -46,16 +62,49 @@ async function start(): Promise<void> {
     scheduleDiscovery();
   },
   () => {
-    tracker?.reset();
-    turnTimerTracker?.reset();
-    robberTracker?.reset();
+    // Clear overlay per-game state first (known players, latest stats),
+    // then reset trackers so their empty/zero emits render cleanly.
+    // Saved states (feature toggled off) get the same reset transform —
+    // baseline kept, recorded data cleared — so re-enabling cannot
+    // resurrect pre-reset rows.
+    overlay.clearGameState();
     latestStats = null;
     finalized = false;
-    overlay.setPlayerLuck([], false);
+    if (tracker) tracker.reset();
+    else if (savedDiceState) {
+      savedDiceState = { events: [], baselineEvents: [...savedDiceState.baselineEvents, ...savedDiceState.events] };
+    }
+    if (turnTimerTracker) turnTimerTracker.reset();
+    else if (savedTurnTimerState) {
+      savedTurnTimerState = {
+        ...savedTurnTimerState,
+        events: [],
+        previousActivePlayer: null,
+        currentTurnNumber: 0,
+        currentTurnStartTime: null,
+        finalizedAt: null,
+        tradeWait: { openSince: null, accumulatedMs: 0, latchedStale: false },
+      };
+    }
+    if (robberTracker) robberTracker.reset();
+    else if (savedRobberState) {
+      savedRobberState = {
+        events: [],
+        baselineEvents: [...savedRobberState.baselineEvents, ...savedRobberState.events],
+        seedNames: savedRobberState.seedNames,
+        lastRollSum: null,
+      };
+    }
+    if (autoRollTracker) autoRollTracker.resetDevCards();
+    else if (savedDevCardState) {
+      savedDevCardState = { rowKeys: [], baselineKeys: [...savedDevCardState.baselineKeys, ...savedDevCardState.rowKeys] };
+    }
+    latestStats = null;
     overlay.setStatus("HexKit dice data was reset. (Colonist/other extensions\u2019 dice widgets are separate and unchanged.)");
   },
   () => {
     finalized = true;
+    freezeTurnTimer();
     overlay.setPlayerLuck(latestStats?.players ?? []);
     overlay.setStatus(latestStats ? "Game finalized. Player luck is based on recorded rolls." : "No dice rolls were recorded for this game.");
   },
@@ -96,25 +145,31 @@ async function start(): Promise<void> {
   document.addEventListener("keydown", handleFullscreenKey, true);
 
   let trackedRoot: HTMLElement | null = null;
-  let trackedGameUrl = "";
-  let savedRollEvents: readonly import("../features/dice/types").RollEvent[] = [];
-  let discoveryTimer: number | undefined;
 
-  const stopTracker = (): void => {
-    if (tracker && trackedGameUrl === window.location.href) {
-      savedRollEvents = tracker.getEvents();
-    }
+  // Stop helpers save per-game state by default (feature toggled off
+  // within the same game); syncGameLifecycle passes save=false so the
+  // previous game's state is dropped, never seeded into the next game.
+  const stopTracker = (save = true): void => {
+    if (tracker && save) savedDiceState = tracker.getState();
     tracker?.stop();
     tracker = null;
     trackedRoot = null;
   };
 
-  const stopTurnTimerTracker = (): void => {
+  const stopTurnTimerTracker = (save = true): void => {
+    if (turnTimerTracker && save) savedTurnTimerState = turnTimerTracker.getState();
     turnTimerTracker?.stop();
     turnTimerTracker = null;
   };
 
-  const stopAutoRollTracker = (): void => {
+  const stopRobberTracker = (save = true): void => {
+    if (robberTracker && save) savedRobberState = robberTracker.getState();
+    robberTracker?.stop();
+    robberTracker = null;
+  };
+
+  const stopAutoRollTracker = (save = true): void => {
+    if (autoRollTracker && save) savedDevCardState = autoRollTracker.getDevCardState();
     autoRollTracker?.stop();
     autoRollTracker = null;
   };
@@ -122,6 +177,54 @@ async function start(): Promise<void> {
   const stopTradeObserver = (): void => {
     tradeObserver?.stop();
     tradeObserver = null;
+  };
+
+  /** Freeze the turn timer at game end (live tracker or saved state). */
+  const freezeTurnTimer = (): void => {
+    if (turnTimerTracker) {
+      turnTimerTracker.finalize();
+      return;
+    }
+    if (savedTurnTimerState && savedTurnTimerState.finalizedAt === null) {
+      const now = Date.now();
+      const { previousActivePlayer, currentTurnStartTime, currentTurnNumber } = savedTurnTimerState;
+      savedTurnTimerState = {
+        ...savedTurnTimerState,
+        finalizedAt: now,
+        events: previousActivePlayer && currentTurnStartTime !== null && currentTurnNumber > 0
+          ? [...savedTurnTimerState.events, {
+              id: `${lifecycleGameUrl}:turn-end:${previousActivePlayer}:${currentTurnNumber}:${now}:final`,
+              playerName: previousActivePlayer,
+              type: "end" as const,
+              timestamp: now,
+              turnNumber: currentTurnNumber,
+            }]
+          : savedTurnTimerState.events,
+      };
+    }
+  };
+
+  /**
+   * New game (SPA navigation changed the URL): stop every per-game
+   * tracker without saving, drop saved states and overlay game state.
+   * The attach* functions then recreate trackers fresh for the new game.
+   */
+  const syncGameLifecycle = (): void => {
+    const url = window.location.href;
+    if (url === lifecycleGameUrl) return;
+    hexkitLog("INIT", "game URL changed; resetting per-game state", { from: lifecycleGameUrl, to: url });
+    lifecycleGameUrl = url;
+    stopTracker(false);
+    stopTurnTimerTracker(false);
+    stopRobberTracker(false);
+    stopAutoRollTracker(false);
+    savedDiceState = null;
+    savedRobberState = null;
+    savedTurnTimerState = null;
+    savedDevCardState = null;
+    latestStats = null;
+    finalized = false;
+    overlay.clearGameState();
   };
 
   const attachTradeObserver = (): void => {
@@ -147,45 +250,36 @@ async function start(): Promise<void> {
     }
 
     const historyRoot = findDiceHistoryRoot();
-    if (!historyRoot || historyRoot === trackedRoot) {
-      if (!historyRoot) {
+    if (!historyRoot) {
+      if (!tracker) {
         overlay.setStatus("Waiting for a game — dice tracking starts when a game feed appears.");
       }
       return;
     }
 
-    if (tracker && trackedGameUrl === window.location.href) {
-      // Same game, feed DOM was rebuilt (e.g. chat expanded): keep every
-      // recorded roll. Creating a fresh tracker here rescanned only the
-      // visible virtualized rows and lost data live (8 rolls -> 2).
-      trackedRoot = historyRoot;
-      tracker.retarget(historyRoot);
-      overlay.setStatus("Tracking dice rolls in this game.");
+    if (tracker) {
+      if (historyRoot !== trackedRoot) {
+        // Same game, feed DOM was rebuilt (e.g. chat expanded): keep
+        // every recorded roll. Creating a fresh tracker here rescanned
+        // only the visible virtualized rows and lost data live (8 -> 2).
+        trackedRoot = historyRoot;
+        tracker.retarget(historyRoot);
+        overlay.setStatus("Tracking dice rolls in this game.");
+      }
       return;
     }
 
-    // New game (URL changed): drop the previous game's stats/finalized flag.
-    stopTracker();
-    latestStats = null;
-    finalized = false;
-    overlay.setPlayerLuck([], false);
     trackedRoot = historyRoot;
-    if (trackedGameUrl !== window.location.href) {
-      savedRollEvents = [];
-    }
-    trackedGameUrl = window.location.href;
     overlay.setStatus("Tracking dice rolls in this game.");
-    tracker = new DiceTracker(historyRoot, (stats, event) => {
+    tracker = new DiceTracker(historyRoot, (stats) => {
       latestStats = stats;
       overlay.setDiceStats(stats);
-      if (finalized && settings.playerLuckEnabled) {
-        overlay.setPlayerLuck(stats.players, true);
-      } else if (!finalized && settings.playerLuckEnabled) {
-        overlay.setPlayerLuck(stats.players, false);
+      if (settings.playerLuckEnabled) {
+        overlay.setPlayerLuck(stats.players, finalized);
       }
-    });
-    if (savedRollEvents.length > 0 && trackedGameUrl === window.location.href) {
-      tracker.seed(savedRollEvents);
+    }, lifecycleGameUrl);
+    if (savedDiceState) {
+      tracker.seed(savedDiceState.events, savedDiceState.baselineEvents);
     }
     tracker.start();
   };
@@ -202,7 +296,8 @@ async function start(): Promise<void> {
     // Use document.body as the root to observe for turn changes
     turnTimerTracker = new TurnTimerTracker(document.body, (stats: TurnTimerStats) => {
       overlay.setTurnTimerStats(stats);
-    });
+    }, lifecycleGameUrl);
+    if (savedTurnTimerState) turnTimerTracker.seed(savedTurnTimerState);
     turnTimerTracker.start();
   };
 
@@ -212,8 +307,7 @@ async function start(): Promise<void> {
   const attachRobber = (): void => {
     if (!settings.robberTrackingEnabled) {
       if (robberTracker) {
-        robberTracker.stop();
-        robberTracker = null;
+        stopRobberTracker();
         overlay.setRobberStats([]);
       }
       return;
@@ -223,6 +317,7 @@ async function start(): Promise<void> {
       () => findDiceHistoryRoot() ?? document.body,
       (stats) => overlay.setRobberStats(stats),
     );
+    if (savedRobberState) robberTracker.seed(savedRobberState);
     robberTracker.start();
   };
 
@@ -245,6 +340,9 @@ async function start(): Promise<void> {
         overlay.setStatus(`Auto-roll error: ${event.message}`);
       }
     });
+    // Dev-card state survives an auto-roll toggle within the same game;
+    // syncGameLifecycle cleared it if this is a new game.
+    if (savedDevCardState) autoRollTracker.seedDevCardState(savedDevCardState);
     autoRollTracker.start();
   };
 
@@ -252,11 +350,16 @@ async function start(): Promise<void> {
     if (!settings.playerLuckEnabled || finalized) {
       return;
     }
-
+    // Cheap gate: game-end signals live in dialogs/alerts; skip both
+    // sweeps (incl. getComputedStyle visibility checks) when none exist.
+    if (!document.querySelector('[role="dialog"], [role="alert"], [data-testid*="victory" i], [data-testid*="game-over" i], [data-testid*="game-ended" i]')) {
+      return;
+    }
     const signal = findGameEndSignal();
     const text = hasVisibleGameEndText();
     if (signal || text) {
       finalized = true;
+      freezeTurnTimer();
       overlay.setPlayerLuck(latestStats?.players ?? [], true);
       overlay.setStatus("Game ended. Player luck is based on recorded rolls.");
     }
@@ -267,7 +370,9 @@ async function start(): Promise<void> {
   // "You" row). Re-checked on discovery: the username element may only
   // appear once a game loads.
   const refreshLocalPlayerName = (): void => {
-    if (!document.body) return;
+    // First registration wins for the page load (player-name.ts), so
+    // once registered the username sweep can never change anything.
+    if (!document.body || getLocalPlayerName()) return;
     const name = getCurrentUserName(document.body);
     if (name && name !== getLocalPlayerName()) {
       setLocalPlayerName(name);
@@ -275,26 +380,27 @@ async function start(): Promise<void> {
     }
   };
 
-  const scheduleDiscovery = (): void => {
-    if (discoveryTimer !== undefined) {
-      window.clearTimeout(discoveryTimer);
-    }
-    discoveryTimer = window.setTimeout(() => {
-      discoveryTimer = undefined;
-      // Chat expansion rebuilds chat DOM (header removed, textbox appears):
-      // retry discovery on mutation.
-      refreshLocalPlayerName();
-      const promptState = document.body ? detectPromptState(document.body) : null;
-      if (promptState) overlay.setSummaryState(promptState);
-      attachTracker();
-      attachTurnTimer();
-      attachRobber();
-      attachAutoRoll();
-      attachTradeObserver();
-      maybeFinalizeGame();
-    }, 150);
-  };
+  // Coalesced discovery: 150ms trailing debounce with a 1s max-wait cap.
+  // The old plain debounce starved under continuous <150ms mutations
+  // (animations/timers), so a new game/feed could go undiscovered.
+  const discoveryCoalescer = new ScanCoalescer(() => {
+    // SPA navigation to a new game resets all per-game state first.
+    syncGameLifecycle();
+    // Chat expansion rebuilds chat DOM (header removed, textbox appears):
+    // retry discovery on mutation.
+    refreshLocalPlayerName();
+    const promptState = document.body ? detectPromptState(document.body) : null;
+    if (promptState) overlay.setSummaryState(promptState);
+    attachTracker();
+    attachTurnTimer();
+    attachRobber();
+    attachAutoRoll();
+    attachTradeObserver();
+    maybeFinalizeGame();
+  }, 150, 1000);
+  const scheduleDiscovery = (): void => discoveryCoalescer.schedule();
 
+  syncGameLifecycle();
   refreshLocalPlayerName();
   attachTracker();
   attachTurnTimer();
@@ -310,19 +416,15 @@ async function start(): Promise<void> {
     scheduleDiscovery();
   });
 
-  const themeObserver = new MutationObserver(() => overlay.refreshTheme());
+  const themeCoalescer = new ScanCoalescer(() => overlay.refreshTheme(), 200, 1000);
+  const themeObserver = new MutationObserver(() => themeCoalescer.schedule());
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
   if (document.body) {
     themeObserver.observe(document.body, { attributes: true, attributeFilter: ["class", "data-theme", "style"] });
   }
 
   const discoveryObserver = new MutationObserver((mutations) => {
-    const external = mutations.some(
-      (mutation) => !(mutation.target as Element).closest?.("#hexkit-overlay-host"),
-    );
-    if (external) {
-      scheduleDiscovery();
-    }
+    if (hasExternalMutation(mutations)) scheduleDiscovery();
   });
   if (document.body) {
     discoveryObserver.observe(document.body, { childList: true, subtree: true });
@@ -332,14 +434,15 @@ async function start(): Promise<void> {
     unsubscribe();
     stopTracker();
     stopTurnTimerTracker();
-    robberTracker?.stop();
-    robberTracker = null;
+    stopRobberTracker();
     stopAutoRollTracker();
     stopTradeObserver();
     document.removeEventListener("fullscreenchange", handleFullscreenChange);
     document.removeEventListener("keydown", handleFullscreenKey, true);
     themeObserver.disconnect();
     discoveryObserver.disconnect();
+    discoveryCoalescer.cancel();
+    themeCoalescer.cancel();
   }, { once: true });
 }
 
